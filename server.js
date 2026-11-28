@@ -147,7 +147,7 @@ function createApp(db) {
 
   // ---------- חברות ולוח בקרה ----------
   app.get('/api/companies', h(() => db.prepare('SELECT * FROM companies ORDER BY active DESC, name').all()));
-  app.post('/api/companies', h((req) => ({ id: L.createCompany(db, req.body) })));
+  app.post('/api/companies', h((req) => (adminOnly(req), { id: L.createCompany(db, req.body) })));
   app.put('/api/companies/:cid', h((req) => { L.updateCompany(db, cid(req), req.body); return { ok: true }; }));
 
   app.get('/api/dashboard', h((req) => {
@@ -422,7 +422,7 @@ function createApp(db) {
     if (process.platform !== 'win32') throw L.httpErr(400, 'זמין רק במחשב Windows');
     const r = FOLD.ensure(db); require('child_process').spawn('explorer.exe', [r], { detached: true, stdio: 'ignore' }).unref(); return { ok: true };
   }));
-  app.put('/api/settings/ai', h((req) => { setSetting('anthropic_api_key', String(req.body.key || '').trim()); return { enabled: AI.enabled() }; }));
+  app.put('/api/settings/ai', h((req) => { adminOnly(req); setSetting('anthropic_api_key', String(req.body.key || '').trim()); return { enabled: AI.enabled() }; }));
 
   // סנכרון אוטומטי כל 10 דקות (רק כשהשרת רץ באמת)
   app.startScheduler = () => {
@@ -444,7 +444,8 @@ function createApp(db) {
     try { return await require('./updater').check(process.env.HESHBON_BASE); }
     catch (e) { return { current: require('./package.json').version, available: false, offline: true }; }
   }));
-  app.post('/api/update', h(async () => {
+  app.post('/api/update', h(async (req) => {
+    adminOnly(req);
     const base = process.env.HESHBON_BASE;
     if (!base) throw L.httpErr(400, 'עדכון אוטומטי זמין רק בהתקנה במחשב');
     const v = await require('./updater').stage(base);
@@ -602,8 +603,9 @@ function createApp(db) {
   // ---------- הגדרות מס וגיבוי ----------
   app.get('/api/taxparams/:year', h((req) => taxparams.get(db, Number(req.params.year))));
   app.put('/api/taxparams/:year', h((req) => { taxparams.save(db, Number(req.params.year), req.body); return { ok: true }; }));
-  app.get('/api/audit', h(() => db.prepare('SELECT a.*, c.name AS company FROM audit_log a LEFT JOIN companies c ON c.id = a.company_id ORDER BY a.id DESC LIMIT 300').all()));
+  app.get('/api/audit', h((req) => adminOnly(req) || db.prepare('SELECT a.*, c.name AS company FROM audit_log a LEFT JOIN companies c ON c.id = a.company_id ORDER BY a.id DESC LIMIT 300').all()));
   app.get('/api/backup', (req, res) => {
+    if (req.user.role !== 'admin') return res.status(403).json({ error: 'רק מנהל יכול להוריד גיבוי' });
     const file = path.join(require('os').tmpdir(), `heshbon-backup-${Date.now()}.db`);
     db.backup(file).then(() => res.download(file, `heshbon-backup-${new Date().toISOString().slice(0, 10)}.db`, () => fs.unlink(file, () => {})))
       .catch(e => res.status(500).send(e.message));

@@ -110,7 +110,7 @@ async function render() {
     <aside class="side no-print">
       <div class="logo">חשבון<small>הנהלת חשבונות פנימית${state.features && state.features.version ? ' · גרסה ' + e(state.features.version) : ''}</small></div>
       <select id="company-select">${state.companies.map(c => `<option value="${c.id}" ${c.id === state.cid ? 'selected' : ''}>${e(c.name)}${c.active ? '' : ' (לא פעילה)'}</option>`).join('')}
-        <option value="new">+ חברה חדשה…</option></select>
+        ${state.user?.role === 'admin' ? '<option value="new">+ חברה חדשה…</option>' : ''}</select>
       <nav>${Object.entries(ROUTES).map(([k, [t, , ic]]) => (k === 'reports' ? '<div class="sep"></div>' : '') +
         `<a href="#/${k}" class="${k === route ? 'active' : ''}"><span>${ic}</span>${t}${k === 'todo' && overdue ? `<span class="badge">${overdue}</span>` : ''}${k === 'inbox' && state._inbox ? `<span class="badge">${state._inbox}</span>` : ''}</a>`).join('')}
         <div class="sep"></div><a id="logout">↩ יציאה${state.user ? ` <span class="muted small">(${e(state.user.name)})</span>` : ''}</a></nav>
@@ -783,7 +783,8 @@ const TYPE_LABELS = { asset: 'נכס', liability: 'התחייבות', equity: '�
 
 async function pageSettings(el) {
   const tab = qp('t') || 'company';
-  const tabs = [['company', 'פרטי החברה'], ['accounts', 'חשבונות'], ['rules', 'כללי שיוך'], ['import', 'ייבוא ממנהל החשבונות'], ['numbering', 'מספור מסמכים'], ['tax', 'פרמטרי מס'], ['users', 'משתמשים'], ['system', 'גיבוי ואבטחה']];
+  const tabs = [['company', 'פרטי החברה'], ['accounts', 'חשבונות'], ['rules', 'כללי שיוך'], ['import', 'ייבוא ממנהל החשבונות'], ['numbering', 'מספור מסמכים'], ['tax', 'פרמטרי מס'], ['users', 'משתמשים'], ['system', 'גיבוי ואבטחה']].filter(([k]) => state.user?.role === 'admin' || !['users', 'system'].includes(k));
+  if (!tabs.some(([k]) => k === tab)) { location.hash = '#/settings?t=company'; return; }
   el.innerHTML = `<h1>הגדרות · ${e(company().name)}</h1><div class="tabs">${tabs.map(([k, l]) => `<a class="${tab === k ? 'active' : ''}" href="#/settings?t=${k}">${l}</a>`).join('')}</div><div id="st"></div>`;
   const st = $('#st');
   if (tab === 'company') {
@@ -1004,7 +1005,7 @@ async function pageConnections(el) {
     <div class="card"><h2>✨ קריאה אוטומטית של חשבוניות</h2>
       <p class="muted small">כשמופעל, התוכנה קוראת כל מסמך שנכנס וממלאת לבד: ספק, סכום, מע"מ, תאריך, סוג הוצאה ולאיזו חברה הוא שייך. נדרש מפתח של Claude (עלות של אגורות לחשבונית).</p>
       <div class="${ai.enabled ? 'ok' : 'muted'}">${ai.enabled ? '● מופעל' : 'לא מופעל'}</div>
-      ${ai.fromEnv ? '' : `<form id="aif" class="row" style="margin-top:8px"><input name="key" type="password" placeholder="sk-ant-…" style="flex:1"><button class="primary">שמור</button></form>`}</div>
+      ${ai.fromEnv || state.user?.role !== 'admin' ? '' : `<form id="aif" class="row" style="margin-top:8px"><input name="key" type="password" placeholder="sk-ant-…" style="flex:1"><button class="primary">שמור</button></form>`}</div>
 
     ${state.cloud ? '' : `<div class="card"><h2>📁 תיקיית קליטה במחשב</h2>
       <p class="muted small">הכי פשוט: גוררים קבצים לתיקייה, והתוכנה קולטת אותם לבד תוך 2 דקות.<br>
