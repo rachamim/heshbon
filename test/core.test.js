@@ -267,3 +267,24 @@ test('ארכיון טבלאות: זיהוי סוג, כפילות, ייבוא ס�
   assert.deepStrictEqual(CF.importCheques(db, cid, SH.asXlsx(db, byName["צ'קים"].id), { direction: 'out' }), { added: 1, dup: 0 });
   assert.strictEqual(SH.list(db, { q: '04-1234567' }).length, 1, 'חיפוש בתוך הטבלאות');
 });
+
+test('PCN874: מבנה רשומות, אורכים, סכומים וסימנים', () => {
+  const RP = require('../src/reports');
+  const { db, cid } = setup();
+  D.createDocument(db, cid, { kind: 'sale_invoice', date: '2026-09-10', contact_name: 'לקוח מזוהה', contact_tax_id: '514444444', net: 10000 });
+  D.createDocument(db, cid, { kind: 'sale_invoice', date: '2026-09-12', contact_name: 'לקוח פרטי', net: 1000 });
+  D.createDocument(db, cid, { kind: 'sale_credit', date: '2026-10-01', contact_name: 'לקוח מזוהה', contact_tax_id: '514444444', net: 500 });
+  D.createDocument(db, cid, { kind: 'purchase_invoice', date: '2026-10-05', contact_name: 'ספק', contact_tax_id: '515555555', number: '777', total: 11800 });
+  const r = RP.pcn874(db, cid, '2026-10');
+  const lines = r.text.trim().split('\r\n');
+  assert.strictEqual(lines[0].length, 131, 'אורך רשומת פתיחה');
+  assert.ok(lines[0].startsWith('O123456782202610'));
+  assert.ok(lines.slice(1, -1).every(l => l.length === 60), 'כל רשומת תנועה 60 תווים');
+  assert.strictEqual(lines[lines.length - 1], 'X123456782');
+  const S = lines.filter(l => l[0] === 'S'); const T = lines.filter(l => l[0] === 'T'); const Lr = lines.filter(l => l[0] === 'L');
+  assert.strictEqual(S.length, 2); assert.strictEqual(T.length, 1); assert.strictEqual(Lr.length, 1);
+  assert.strictEqual(S.find(l => l[40] === '-').slice(31, 40), '000000090', 'זיכוי: מע"מ 90 ₪ עם סימן מינוס');
+  assert.strictEqual(T[0].slice(31, 40), '000001800');
+  assert.strictEqual(T[0].slice(41, 51), '0000010000');
+  assert.strictEqual(lines[0].slice(119, 120), '+');
+});

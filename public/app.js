@@ -88,6 +88,7 @@ const ROUTES = {
   'expenses': ['הוצאות', (el) => pageDocs(el, 'purchase'), '🛒'],
   'bank': ['בנק ואשראי', pageBank, '🏦'],
   'cashflow': ["תזרים וצ'קים", pageCashflow, '💧'],
+  'authorities': ['דיווחים לרשויות', pageReportsCenter, '🏛'],
   'vat': ['מע"מ ומקדמות', pageVat, '📤'],
   'payroll': ['שכר ועובדים', pagePayroll, '👥'],
   'reports': ['דוחות', pageReports, '📊'],
@@ -531,7 +532,7 @@ async function pageVat(el) {
       </div>
       <p class="small muted">אלה בדיוק השדות בטופס הדיווח המקוון. נכנסים לאזור האישי באתר רשות המסים ← "דיווח ותשלום מע"מ", מעתיקים את המספרים, ומשלמים. אחר כך לוחצים כאן "סגור תקופה" ומקלידים את מספר האישור.</p>
       <div class="row">${!v.filing || !v.filing.entry_id ? `<button class="primary" id="closev">✓ דיווחתי — סגור תקופה</button>` : `<button id="reopenv">פתח מחדש לתיקון</button>${v.filing.status !== 'paid' ? '<button id="paidv">סמן ששולם</button>' : ''}`}
-        <a class="btn" href="https://www.gov.il/he/service/vat-reporting-and-payment" target="_blank" rel="noopener">לאתר רשות המסים ↗</a></div></div>
+        <a class="btn" href="https://www.gov.il/he/service/reporting-or-payment-of-vat-reports" target="_blank" rel="noopener">לאתר רשות המסים ↗</a></div></div>
     <div class="card"><div class="row between"><h2>מקדמות מס הכנסה ${e(a.period.label)} ${st(a.filing)}</h2><span class="muted">עד <b>${fmtDate(a.dueDate)}</b></span></div>
       ${a.warnings.map(w => `<div class="alert bad">${e(w)}</div>`).join('')}
       <div class="vatbox"><div class="cell"><div class="l">מחזור עסקאות בתקופה</div><div class="v">${money(a.turnover, { plain: true })}</div></div>
@@ -932,13 +933,13 @@ async function pageConnections(el) {
       <div class="${ai.enabled ? 'ok' : 'muted'}">${ai.enabled ? '● מופעל' : 'לא מופעל'}</div>
       ${ai.fromEnv ? '' : `<form id="aif" class="row" style="margin-top:8px"><input name="key" type="password" placeholder="sk-ant-…" style="flex:1"><button class="primary">שמור</button></form>`}</div>
 
-    <div class="card"><h2>📁 תיקיית קליטה במחשב</h2>
+    ${state.cloud ? '' : `<div class="card"><h2>📁 תיקיית קליטה במחשב</h2>
       <p class="muted small">הכי פשוט: גוררים קבצים לתיקייה, והתוכנה קולטת אותם לבד תוך 2 דקות.<br>
       • <b>מסמכים</b> — חשבוניות, קבלות והזמנות (PDF או תמונה, גם סריקות) ← תיבת קליטה.<br>
       • <b>בנק</b> — לכל חשבון בנק וכרטיס אשראי יש תיקייה משלו. שומרים לשם את האקסל שהורדתם מהאתר ← התנועות נכנסות לבד.</p>
       <div class="small" dir="ltr" style="text-align:left;background:#f8fafc;padding:6px 8px;border-radius:6px">${e(fold.root)}</div>
       ${fold.last ? `<div class="muted small" style="margin-top:6px">אחרון: ${e(fold.last.text)}</div>` : ''}
-      <div class="row" style="margin-top:8px">${fold.canOpen ? '<button class="primary small" id="fopen">פתח את התיקייה</button>' : ''}<button class="small" id="fscan">בדוק עכשיו</button></div></div>
+      <div class="row" style="margin-top:8px">${fold.canOpen ? '<button class="primary small" id="fopen">פתח את התיקייה</button>' : ''}<button class="small" id="fscan">בדוק עכשיו</button></div></div>`}
 
     <div class="card"><h2>🏦 בנקים וכרטיסי אשראי</h2>
       <p class="muted small">מורידים מאתר הבנק / חברת האשראי קובץ אקסל של התנועות, ושומרים בתיקיית הקליטה של החשבון (או מעלים במסך "בנק ואשראי"). התוכנה מזהה כפילויות, ומסווגת לבד לפי מה שלמדה.</p>
@@ -951,7 +952,7 @@ async function pageConnections(el) {
   </div>`;
   $('#addmail', el).onclick = () => mailModal();
   if ($('#fopen', el)) $('#fopen', el).onclick = () => post('/api/folders/open').catch(fail);
-  $('#fscan', el).onclick = async () => { try { const r = await post('/api/folders/scan'); toast(`נקלטו ${r.documents} מסמכים ו-${r.txns} תנועות בנק${r.errors.length ? ' · ' + r.errors.length + ' שגיאות' : ''}`, !!r.errors.length); render(); } catch (ex) { fail(ex); } };
+  if ($('#fscan', el)) $('#fscan', el).onclick = async () => { try { const r = await post('/api/folders/scan'); toast(`נקלטו ${r.documents} מסמכים ו-${r.txns} תנועות בנק${r.errors.length ? ' · ' + r.errors.length + ' שגיאות' : ''}`, !!r.errors.length); render(); } catch (ex) { fail(ex); } };
   $$('[data-edit]', el).forEach(b => b.onclick = () => mailModal(mails.find(c => c.id == b.dataset.edit)));
   $$('[data-del]', el).forEach(b => b.onclick = async () => { if (!confirmInline(b)) return; await del(`/api/connections/${b.dataset.del}`); render(); });
   $$('[data-sync]', el).forEach(b => b.onclick = async () => {
@@ -1214,5 +1215,37 @@ async function sheetModal(id, kinds) {
       if ($('#shai', m)) $('#shai', m).onclick = async () => { try { await post(`/api/sheets/${id}/describe`); close(); sheetModal(id, kinds); } catch (ex) { fail(ex); } };
       $('#shdel', m).onclick = async () => { if (!confirmInline($('#shdel', m))) return; await del(`/api/sheets/${id}`); close(); render(); };
     }
+  });
+}
+
+// ---------- מרכז דיווחים ----------
+async function pageReportsCenter(el) {
+  const r = await api('/api/reports-center');
+  const ST = { open: '<span class="pill warn">ממתין</span>', filed: '<span class="pill info">הוגש</span>', paid: '<span class="pill ok">שולם</span>' };
+  const copyBtn = (v) => `<button class="small" data-copy="${e(v)}" title="העתק">העתק</button>`;
+  const num = (ag) => (Math.round(ag) / 100).toFixed(0);
+  el.innerHTML = `<h1>דיווחים לרשויות</h1>
+    <p class="muted">כל דיווח מוכן כאן: המספרים לפי השדות בטופס המקוון, קבצים להעלאה וקישור ישיר. מגישים באתר, וחוזרים לסמן "הוגש".</p>
+    ${r.items.length ? r.items.map(it => `<div class="card">
+      <div class="row between"><h2 style="margin:0">${e(it.kind_label)} ${e(it.period_label)} · ${e(it.company)}</h2>
+        <div class="row">${ST[it.status] || ''} <span class="${it.overdue ? 'neg' : 'muted'}">עד ${fmtDate(it.due_date)}${it.overdue ? ' — באיחור!' : it.days_left != null ? ` (עוד ${it.days_left} ימים)` : ''}</span></div></div>
+      ${it.warnings.map(w => `<div class="alert warn small">${e(w)}</div>`).join('')}
+      ${it.fields.length ? `<table style="max-width:620px;margin-top:8px">${it.fields.map(([l, ag, txt]) => `<tr><td>${e(l)}</td><td class="num"><b>${txt != null ? e(txt) : money(ag, { plain: true }) + ' ₪'}</b></td><td>${txt == null ? copyBtn(num(ag)) : ''}</td></tr>`).join('')}</table>` : ''}
+      <div class="row" style="margin-top:10px;flex-wrap:wrap">
+        <a class="btn primary" href="${e(it.link)}" target="_blank" rel="noopener">לאתר הדיווח ↗</a>
+        ${it.files.map(f => `<a class="btn" href="${e(f.url)}" data-pcn="${e(f.url)}">⬇ ${e(f.label)}</a>`).join('')}
+        ${['vat', 'advance'].includes(it.kind) ? `<a class="btn" onclick="state.cid=${it.company_id};localStorage.setItem('cid',${it.company_id});location.hash='#/vat?p=${it.period}'">סמן הוגש / שולם</a>`
+          : `<button data-st="${it.company_id}|${it.kind}|${it.period}">סמן הוגש</button>`}
+      </div></div>`).join('') : '<div class="card empty">אין דיווחים פתוחים 🎉</div>'}
+    <div class="card"><h2>דיווחים שנתיים</h2><table><tr><th>חברה</th><th>מה</th><th>עד</th><th>איך</th><th></th></tr>
+      ${r.annual.map(a => `<tr><td>${e(a.company)}</td><td>${e(a.title)}</td><td>${a.due ? fmtDate(a.due) : '—'}</td><td class="small">${e(a.how)}</td><td>${a.link ? `<a href="${e(a.link)}" target="_blank" rel="noopener">לאתר ↗</a>` : ''}</td></tr>`).join('')}</table></div>`;
+  $$('[data-copy]', el).forEach(b => b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = '✔ הועתק'; setTimeout(() => b.textContent = 'העתק', 1500); } catch { toast(b.dataset.copy); } });
+  $$('[data-pcn]', el).forEach(a => a.onclick = async (ev) => {
+    const c = await api(a.dataset.pcn + '?check=1').catch(() => null);
+    if (c && c.warnings.length) toast('לתשומת לב: ' + c.warnings[0], true);
+  });
+  $$('[data-st]', el).forEach(b => b.onclick = async () => {
+    const [cid, kind, period] = b.dataset.st.split('|');
+    try { await post(`/api/c/${cid}/filings/status`, { kind, period, status: 'filed' }); toast('סומן כהוגש'); render(); } catch (ex) { fail(ex); }
   });
 }

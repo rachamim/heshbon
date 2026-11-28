@@ -20,6 +20,7 @@ const MAIL = require('./src/mail');
 const FOLD = require('./src/folders');
 const CF = require('./src/cashflow');
 const SH = require('./src/sheets');
+const RP = require('./src/reports');
 
 function createApp(db) {
   const app = express();
@@ -318,6 +319,18 @@ function createApp(db) {
     SH.markImported(db, id, text, companyId);
     return { ...r, text };
   }));
+
+  // ---------- מרכז דיווחים ----------
+  app.get('/api/reports-center', h(() => RP.center(db)));
+  app.get('/api/c/:cid/pcn874/:ym', (req, res) => {
+    try {
+      const r = RP.pcn874(db, cid(req), req.params.ym);
+      if (req.query.check) return res.json({ warnings: r.warnings, salesCount: r.salesCount, inputCount: r.inputCount, fileName: r.fileName });
+      res.setHeader('Content-Type', 'text/plain; charset=us-ascii');
+      res.setHeader('Content-Disposition', `attachment; filename="${r.fileName}"`);
+      res.send(r.text);
+    } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+  });
 
   // ---------- חיבורים ----------
   const pubConn = (c) => { const cfg = JSON.parse(c.config || '{}'); if (cfg.pass) cfg.pass = '••••••••'; return { ...c, config: cfg, state: undefined }; };
