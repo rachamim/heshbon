@@ -1644,16 +1644,16 @@ function allocationModal(d) {
 const TERMS = ['מיידי', 'שוטף', 'שוטף+30', 'שוטף+45', 'שוטף+60', 'שוטף+90', '30 יום', '60 יום', 'מזומן / העברה מראש'];
 async function pageContacts(el) {
   const kind = qp('k') || 'customer', q = (qp('q') || '').trim();
-  const all = await api(C('/contacts'));
+  const [all, dc] = await Promise.all([api(C('/contacts')), api(C('/contacts/doc-counts'))]);
   const list = all.filter(c => (kind === 'all' || c.kind === kind || c.kind === 'both') && (!q || [c.name, c.tax_id, c.contact_person, c.email, c.phone].join(' ').includes(q)));
   const noTerms = all.filter(c => !c.payment_terms).length;
   el.innerHTML = `<div class="row between"><h1>לקוחות וספקים · ${e(company().name)}</h1><div class="row"><button class="primary" id="addc">+ לקוח / ספק</button></div></div>
     ${noTerms ? `<div class="alert warn small">ל-${noTerms} כרטיסים עוד לא נרשמו תנאי תשלום.</div>` : ''}
     <div class="tabs">${[['customer', 'לקוחות'], ['supplier', 'ספקים'], ['all', 'הכול']].map(([k, l]) => `<a class="${kind === k ? 'active' : ''}" href="#/contacts?k=${k}">${l} (${all.filter(c => k === 'all' || c.kind === k || c.kind === 'both').length})</a>`).join('')}</div>
     <div class="row" style="margin:10px 0"><input id="cq" value="${e(q)}" placeholder="חיפוש: שם, ח.פ, איש קשר"><button class="small" id="cqs">חפש</button></div>
-    <div class="card">${list.length ? `<div class="table-wrap"><table class="tbl"><tr><th>שם</th><th>ח.פ</th><th>תנאי תשלום</th><th>איש קשר</th><th>טלפון</th><th>מייל</th><th>כתובת</th></tr>
+    <div class="card">${list.length ? `<div class="table-wrap"><table class="tbl"><tr><th>שם</th><th>ח.פ</th><th>תנאי תשלום</th><th>איש קשר</th><th>טלפון</th><th>מייל</th><th>כתובת</th><th>📁</th></tr>
       ${list.map(c => `<tr class="click" data-c="${c.id}"><td><b>${e(c.name)}</b>${c.kind === 'both' ? ' <span class="pill">לקוח וספק</span>' : ''}</td><td>${e(c.tax_id || '')}</td>
-        <td>${c.payment_terms ? e(c.payment_terms) : '<span class="pill warn">חסר</span>'}</td><td>${e(c.contact_person || '')}</td><td dir="ltr">${e(c.phone || '')}</td><td dir="ltr">${e(c.email || '')}</td><td class="small">${e(c.address || '')}</td></tr>`).join('')}</table></div>`
+        <td>${c.payment_terms ? e(c.payment_terms) : '<span class="pill warn">חסר</span>'}</td><td>${e(c.contact_person || '')}</td><td dir="ltr">${e(c.phone || '')}</td><td dir="ltr">${e(c.email || '')}</td><td class="small">${e(c.address || '')}</td><td>${dc[c.id] ? `📁 ${dc[c.id]}` : ''}</td></tr>`).join('')}</table></div>`
       : '<div class="empty">אין כרטיסים.</div>'}</div>`;
   const go = () => { location.hash = `#/contacts?k=${kind}&q=${encodeURIComponent($('#cq').value)}`; };
   $('#cqs').onclick = go; $('#cq').onkeydown = (ev) => { if (ev.key === 'Enter') go(); };
@@ -1673,6 +1673,9 @@ function contactModal(c) {
     <label class="f">מייל<input name="email" type="email" dir="ltr" value="${e(c.email || '')}"></label>
     <label class="f full">כתובת<input name="address" value="${e(c.address || '')}"></label>
     <label class="f full">הערות<input name="notes" value="${e(c.notes || '')}"></label></form>
+    ${isNew ? '<p class="muted small">אחרי השמירה אפשר להוסיף לכרטיס הסכמים ומסמכים.</p>' : `<div class="card" style="margin-top:14px"><div class="row between"><h2>📁 הסכמים ומסמכים</h2>
+      <div class="row"><button class="small" id="cdfind">🔎 חפש הסכמים במייל</button><label class="btn small">⬆ העלה<input type="file" id="cdup" multiple hidden accept=".pdf,.doc,.docx,.xls,.xlsx,image/*"></label></div></div>
+      <div id="cdlist" class="muted small">טוען…</div><div id="cdmail"></div></div>`}
     <div class="actions"><button class="primary" id="csave">שמור</button>${isNew ? '' : '<button class="danger" id="cdel">מחק</button>'}<button data-close>ביטול</button></div>`, {
     wide: true, onOpen: (m, close) => {
       const sel = $('[name=terms_sel]', m); sel.onchange = () => { $('#tother', m).hidden = sel.value !== '__other'; };
@@ -1681,7 +1684,54 @@ function contactModal(c) {
         v.payment_terms = v.terms_sel === '__other' ? v.terms_other : v.terms_sel; delete v.terms_sel; delete v.terms_other;
         try { if (isNew) await post(C('/contacts'), v); else await put(C(`/contacts/${c.id}`), v); toast('נשמר'); close(); render(); } catch (ex) { fail(ex); }
       };
+      if (!isNew) contactDocs(m, c);
       if ($('#cdel', m)) $('#cdel', m).onclick = async () => { if (!confirm(`למחוק את ${c.name}?`)) return; try { await del(C(`/contacts/${c.id}`)); close(); render(); } catch (ex) { fail(ex); } };
     }
   });
+}
+
+const CDOC_KIND = { agreement: 'הסכם / חוזה', quote: 'הצעת מחיר', order: 'הזמנה', terms: 'תנאי תשלום', other: 'אחר' };
+async function contactDocs(m, c) {
+  const box = $('#cdlist', m);
+  const load = async () => {
+    const docs = await api(C(`/contacts/${c.id}/docs`));
+    box.className = '';
+    box.innerHTML = docs.length ? docs.map(d => `<div class="cdoc"><div class="row between"><div><a href="${C(`/contact-docs/${d.id}/file`)}" target="_blank">📄 ${e(d.title)}</a>
+        <span class="pill">${CDOC_KIND[d.kind] || ''}</span> <span class="muted small">${d.doc_date ? fmtDate(d.doc_date) : ''}${d.source === 'mail' ? ' · מהמייל' : ''}</span></div>
+        <div class="row">${state.features && state.features.ai && /pdf|image/.test(d.mime || '') ? `<button class="small" data-sum="${d.id}">✨ ${d.summary ? 'סכם שוב' : 'סכם תנאים'}</button>` : ''}<button class="small danger" data-dd="${d.id}">×</button></div></div>
+        ${d.summary ? `<div class="small" style="white-space:pre-wrap;margin-top:4px">${e(d.summary)}</div>` : ''}
+        ${d.terms && d.terms !== c.payment_terms ? `<button class="small" data-terms="${e(d.terms)}" style="margin-top:4px">העבר "${e(d.terms)}" לתנאי התשלום של הכרטיס</button>` : ''}</div>`).join('')
+      : '<div class="muted small">אין עדיין מסמכים. אפשר להעלות, או לחפש בתיבות המייל המחוברות.</div>';
+    $$('[data-dd]', box).forEach(b => b.onclick = async () => { if (!confirm('למחוק את המסמך מהתיקייה?')) return; await del(C(`/contact-docs/${b.dataset.dd}`)); load(); });
+    $$('[data-sum]', box).forEach(b => b.onclick = async () => { b.disabled = true; b.textContent = 'קורא…'; try { await post(C(`/contact-docs/${b.dataset.sum}/summarize`)); } catch (ex) { fail(ex); } load(); });
+    $$('[data-terms]', box).forEach(b => b.onclick = () => { const sel = $('[name=terms_sel]', m); const t = b.dataset.terms;
+      if ([...sel.options].some(o => o.value === t)) sel.value = t; else { sel.value = '__other'; $('#tother', m).hidden = false; $('[name=terms_other]', m).value = t; }
+      toast('עודכן בטופס — לחץ "שמור"'); });
+  };
+  $('#cdup', m).onchange = async (ev) => {
+    const fd = new FormData(); [...ev.target.files].forEach(f => fd.append('files', f)); fd.append('kind', 'agreement');
+    try { const r = await api(C(`/contacts/${c.id}/docs`), { method: 'POST', body: fd }); toast(`נוספו ${r.added}${r.dup ? `, ${r.dup} כבר היו` : ''}`); } catch (ex) { fail(ex); }
+    ev.target.value = ''; load();
+  };
+  $('#cdfind', m).onclick = async () => {
+    const out = $('#cdmail', m), b = $('#cdfind', m); b.disabled = true; b.textContent = 'מחפש במייל…'; out.innerHTML = '<div class="muted small">מחפש בכל תיבות המייל המחוברות. זה יכול לקחת חצי דקה.</div>';
+    try {
+      const r = await post(C(`/contacts/${c.id}/docs/find-mail`));
+      const rows = r.results.flatMap(x => x.attachments.map(a => ({ ...a, x })));
+      out.innerHTML = `<div class="small muted" style="margin:8px 0">חיפשתי: ${r.terms.map(e).join(' · ')}${r.errors.length ? ` · ⚠️ ${r.errors.map(e).join('; ')}` : ''}</div>` + (rows.length ? `<table class="tbl small">
+        <tr><th></th><th>קובץ</th><th>מייל</th><th>מאת</th><th>תאריך</th><th>סוג</th></tr>
+        ${rows.map((a, i) => `<tr><td><input type="checkbox" data-pk="${i}" ${a.have ? 'disabled' : a.x.score >= 3 ? 'checked' : ''}></td><td>${e(a.filename)}${a.have ? ' <span class="pill">כבר בתיקייה</span>' : ''}</td><td>${e(a.x.subject)}</td><td>${e(a.x.from)}</td><td>${a.x.date ? fmtDate(a.x.date) : ''}</td>
+          <td><select data-kd="${i}">${Object.entries(CDOC_KIND).map(([k, l]) => `<option value="${k}" ${/הצעת מחיר|quote/i.test(a.filename + a.x.subject) ? (k === 'quote' ? 'selected' : '') : k === 'agreement' ? 'selected' : ''}>${l}</option>`).join('')}</select></td></tr>`).join('')}</table>
+        <div class="actions"><button class="primary small" id="cdimp">הוסף את המסומנים לתיקייה</button></div>` : '<div class="muted small">לא נמצאו מיילים עם הסכמים. אפשר להעלות ידנית.</div>');
+      if ($('#cdimp', out)) $('#cdimp', out).onclick = async () => {
+        const picks = $$('[data-pk]', out).filter(x => x.checked).map(x => { const a = rows[Number(x.dataset.pk)]; return { conn_id: a.x.conn_id, uid: a.x.uid, i: a.i, filename: a.filename, kind: $(`[data-kd="${x.dataset.pk}"]`, out).value }; });
+        if (!picks.length) return toast('לא סומן כלום');
+        $('#cdimp', out).disabled = true; $('#cdimp', out).textContent = 'מוריד…';
+        try { const r2 = await post(C(`/contacts/${c.id}/docs/import-mail`), { picks }); toast(`נוספו ${r2.added}${r2.dup ? `, ${r2.dup} כבר היו` : ''}${r2.errors.length ? ` · ${r2.errors.length} שגיאות` : ''}`); out.innerHTML = ''; } catch (ex) { fail(ex); }
+        load();
+      };
+    } catch (ex) { out.innerHTML = `<div class="alert bad small">${e(ex.message)}</div>`; }
+    b.disabled = false; b.textContent = '🔎 חפש הסכמים במייל';
+  };
+  load();
 }

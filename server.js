@@ -241,6 +241,34 @@ function createApp(db) {
       .run(cid(req), b.kind || 'customer', b.name, b.tax_id || null, b.email || null, b.phone || null, b.address || null, b.default_account_id || null, b.payment_terms || null, b.contact_person || null, b.notes || null, b.source || null);
     return { id: Number(r.lastInsertRowid) };
   }));
+  // ---------- תיקיית מסמכים לכל לקוח/ספק (הסכמים, הצעות מחיר, תנאים) ----------
+  const CD = require('./src/contactdocs'); CD.ensure(db);
+  const contactOf = (req) => { const c = db.prepare('SELECT * FROM contacts WHERE id = ? AND company_id = ?').get(req.params.id, cid(req)); if (!c) throw L.httpErr(404, 'כרטיס לא נמצא'); return c; };
+  app.get('/api/c/:cid/contacts/doc-counts', h((req) => CD.counts(db, cid(req))));
+  app.get('/api/c/:cid/contacts/:id/docs', h((req) => CD.list(db, cid(req), contactOf(req).id)));
+  app.post('/api/c/:cid/contacts/:id/docs', upload.array('files', 20), h((req) => {
+    const c = contactOf(req); const out = { added: 0, dup: 0 };
+    for (const f of req.files || []) {
+      const name = Buffer.from(f.originalname, 'latin1').toString('utf8');
+      const r = CD.add(db, FILES, { company_id: cid(req), contact_id: c.id, kind: req.body.kind, title: req.body.title || name.replace(/\.[^.]+$/, ''), date: req.body.date, name, buffer: f.buffer, source: 'upload' });
+      if (r.id) out.added++; else if (r.dup) out.dup++;
+    }
+    return out;
+  }));
+  app.post('/api/c/:cid/contacts/:id/docs/find-mail', h(async (req) => CD.findInMail(db, contactOf(req))));
+  app.post('/api/c/:cid/contacts/:id/docs/import-mail', h(async (req) => CD.importFromMail(db, FILES, cid(req), contactOf(req), req.body.picks)));
+  app.get('/api/c/:cid/contact-docs/:did/file', (req, res) => {
+    const d = CD.get(db, Number(req.params.did)); if (!d || d.company_id !== Number(req.params.cid)) return res.status(404).end();
+    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(d.original_name || d.file_name)}`);
+    res.type(d.mime || 'application/octet-stream').sendFile(path.join(FILES, path.basename(d.file_name)));
+  });
+  app.post('/api/c/:cid/contact-docs/:did/summarize', h(async (req) => {
+    if (!AI.enabled()) throw L.httpErr(400, 'קריאה אוטומטית לא מופעלת. הוסף מפתח בדף "חיבורים".');
+    const d = CD.get(db, Number(req.params.did)); if (!d || d.company_id !== cid(req)) throw L.httpErr(404, 'לא נמצא');
+    return CD.summarize(db, FILES, AI, d.id);
+  }));
+  app.put('/api/c/:cid/contact-docs/:did', h((req) => { db.prepare('UPDATE contact_docs SET title = COALESCE(?, title), kind = COALESCE(?, kind), doc_date = COALESCE(?, doc_date) WHERE id = ? AND company_id = ?').run(req.body.title || null, req.body.kind || null, req.body.date || null, req.params.did, cid(req)); return { ok: true }; }));
+  app.delete('/api/c/:cid/contact-docs/:did', h((req) => { CD.remove(db, FILES, cid(req), Number(req.params.did)); return { ok: true }; }));
   app.delete('/api/c/:cid/contacts/:id', h((req) => {
     const used = db.prepare('SELECT COUNT(*) n FROM documents WHERE contact_id = ? AND company_id = ?').get(req.params.id, cid(req)).n;
     if (used) throw L.httpErr(400, `יש ${used} מסמכים על הכרטיס הזה — אי אפשר למחוק`);

@@ -433,3 +433,18 @@ test('חוברת הדרכה: נשמרת במסד והחיפוש מוצא את ה
   assert.equal(top('מכתב מפקיד שומה'), 'advisor');
   assert.equal(top('הוספת משתמש'), 'users');
 });
+
+test('תיקיית לקוח: הוספה, כפילות ומונחי חיפוש במייל', () => {
+  const os = require('os'), fs = require('fs'), path = require('path');
+  const db = DB.open(':memory:'); const CD = require('../src/contactdocs'); CD.ensure(db);
+  const FILES = fs.mkdtempSync(path.join(os.tmpdir(), 'cd-'));
+  const co = db.prepare("INSERT INTO companies(name) VALUES ('סמארטי')").run().lastInsertRowid;
+  const ct = db.prepare("INSERT INTO contacts(company_id, kind, name, tax_id, email) VALUES (?, 'customer', 'ויקטורי רשת סופרמרקטים בע\"מ', '513000000', 'avi@victory1.co.il')").run(co).lastInsertRowid;
+  const r1 = CD.add(db, FILES, { company_id: co, contact_id: ct, kind: 'agreement', title: 'הסכם שירות', name: 'הסכם.pdf', buffer: Buffer.from('x'.repeat(3000)) });
+  const r2 = CD.add(db, FILES, { company_id: co, contact_id: ct, kind: 'agreement', title: 'שוב', name: 'הסכם2.pdf', buffer: Buffer.from('x'.repeat(3000)) });
+  assert.ok(r1.id); assert.equal(r2.dup, r1.id);
+  assert.equal(CD.list(db, co, ct).length, 1);
+  assert.equal(CD.counts(db, co)[ct], 1);
+  const t = CD.nameTerms({ name: 'ויקטורי רשת סופרמרקטים בע"מ', tax_id: '513000000', email: 'avi@victory1.co.il' });
+  assert.ok(t.includes('ויקטורי')); assert.ok(t.includes('513000000')); assert.ok(t.includes('@victory1.co.il'));
+});

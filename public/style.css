@@ -166,3 +166,4 @@ details summary { cursor: pointer; color: var(--muted); }
 .helptext ol { padding-inline-start: 22px; } .helptext p { margin: 6px 0; } .helptext li { margin: 4px 0; }
 .helptoc { columns: 2; column-gap: 24px; } .helptoc a { display: block; padding: 3px 0; }
 @media (max-width: 760px) { .helpbar { margin: 8px 12px 12px; } .helptoc { columns: 1; } }
+.cdoc { border-top: 1px solid #eef2f6; padding: 8px 0; }
