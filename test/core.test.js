@@ -348,3 +348,24 @@ test('ארכיון דוחות: הוספה, כפילות, רשימה', () => {
   const l = AR.list(db, cid);
   assert.strictEqual(l.length, 1); assert.strictEqual(l[0].kind, 'audited'); assert.strictEqual(l[0].mime, 'application/pdf');
 });
+
+test('מבנה אחיד: ייבוא מסמכים (C100/D110/D120) מריווחית — חשבוניות, זיכוי, קבלה וצ\'ק', () => {
+  const K = require('../src/bkmv');
+  const { db, cid } = setup();
+  const fs = require('fs');
+  const buf = Buffer.from(require('child_process').execSync('node /tmp/mkbkmv.js && iconv -f utf8 -t cp1255 /tmp/test-bkmv.txt'));
+  const r = K.importInto(db, cid, buf, { mode: 'full' });
+  assert.strictEqual(r.docs, 3, JSON.stringify(r));
+  const inv = db.prepare(`SELECT * FROM documents WHERE company_id = ? AND number = '01/000557'`).get(cid);
+  assert.strictEqual(inv.kind, 'sale_invoice'); assert.strictEqual(inv.net, 3500000); assert.strictEqual(inv.vat, 630000);
+  assert.ok(inv.entry_id, 'נרשם בספרים כשאין פקודות יומן בקובץ');
+  assert.strictEqual(db.prepare('SELECT COUNT(*) n FROM document_lines WHERE document_id = ?').get(inv.id).n, 1);
+  const cr = db.prepare(`SELECT * FROM documents WHERE company_id = ? AND number = '03/000051'`).get(cid);
+  assert.strictEqual(cr.kind, 'sale_credit'); assert.strictEqual(cr.total, 34160);
+  const ch = db.prepare(`SELECT * FROM cheques WHERE company_id = ?`).all(cid);
+  assert.strictEqual(ch.length, 1); assert.strictEqual(ch[0].amount, 4130000); assert.strictEqual(ch[0].due_date, '2027-01-15');
+  const c = db.prepare(`SELECT * FROM contacts WHERE company_id = ? AND name = 'ניו קונטרול בע"מ'`).get(cid);
+  assert.strictEqual(c.tax_id, '517239018'); assert.ok(c.address.includes('אופקים'));
+  const again = K.importInto(db, cid, buf, { mode: 'full' });
+  assert.strictEqual(again.docs, 0, 'לא מייבא פעמיים');
+});

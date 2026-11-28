@@ -111,7 +111,8 @@ function createDocument(db, companyId, d) {
     }
     if (KINDS[kind].side === 'sale' && !d.number) setSequence(db, companyId, kind, Number(number) + 1);
 
-    // רישום בהנהלת חשבונות
+    // רישום בהנהלת חשבונות (מסמך היסטורי מיובא שכבר רשום בספרים — בלי רישום כפול)
+    if (d.no_post) { audit(db, companyId, 'document.import', { id: docId, kind, number, total }); return docId; }
     const lines = journalLinesFor(db, companyId, { kind, net, vat, total, accountId, vatDeductible, isAsset: !!d.is_asset, method: d.payment_method, bankAccountId: d.bank_account_id });
     const entryId = L.postEntry(db, companyId, {
       date: d.date, ref: number || d.supplier_number || null,

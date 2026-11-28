@@ -860,7 +860,7 @@ async function pageSettings(el) {
     $$('[data-del]', st).forEach(b => b.onclick = async () => { await del(C(`/rules/${b.dataset.del}`)); render(); });
   } else if (tab === 'import') {
     st.innerHTML = `<div class="card"><h2>ייבוא כל הנתונים ממנהל החשבונות (קובץ מבנה אחיד)</h2>
-      <p>כל תוכנת הנהלת חשבונות רשומה (חשבשבת, פריוריטי, רווחית…) מפיקה קובץ בשם <b>BKMVDATA.TXT</b>. בחשבשבת: "דוחות ← קבצים במבנה אחיד". מבקשים אותו מהמשרד של רואה החשבון — זו זכותך, אלה הספרים שלך.</p>
+      <p>כל תוכנת הנהלת חשבונות או חשבוניות רשומה (חשבשבת, ריווחית, פריוריטי, חשבונית ירוקה…) מפיקה קובץ בשם <b>BKMVDATA.TXT</b>. נקלטים ממנו החשבונות ופקודות היומן, וגם כל המסמכים שהופקו: חשבוניות, קבלות, זיכויים, הלקוחות והצ'קים שהתקבלו. קובץ מריווחית מכניס את כל החשבוניות בלי הקלדה. בחשבשבת: "דוחות ← קבצים במבנה אחיד". מבקשים אותו מהמשרד של רואה החשבון — זו זכותך, אלה הספרים שלך.</p>
       <form id="kf" class="form"><label class="f full">קובץ BKMVDATA.TXT<input type="file" name="file" required></label>
       <label class="f">מה לייבא<select name="mode"><option value="opening">רק יתרות פתיחה לתאריך (מומלץ — מתחילים נקי)</option><option value="full">את כל התנועות ההיסטוריות</option></select></label>
       <label class="f">יתרות נכון לתאריך<input type="date" name="cutoff" value="${Number(today().slice(0, 4)) - 1}-12-31"></label></form>
@@ -875,7 +875,7 @@ async function pageSettings(el) {
     $('#kgo').onclick = async () => {
       const f = $('#kf'); const fd = new FormData(); fd.append('file', f.file.files[0]); fd.append('mode', f.mode.value); fd.append('cutoff', f.cutoff.value);
       $('#kgo').disabled = true; $('#kgo').textContent = 'מייבא…';
-      try { const r = await api(C('/import/bkmv'), { method: 'POST', body: fd }); await loadAccounts(); toast(`יובאו ${r.accountsCreated} חשבונות ו־${r.entries} פקודות`); location.hash = '#/settings?t=accounts'; } catch (ex) { fail(ex); $('#kgo').disabled = false; $('#kgo').textContent = 'ייבא'; }
+      try { const r = await api(C('/import/bkmv'), { method: 'POST', body: fd }); await loadAccounts(); toast(`יובאו ${r.accountsCreated} חשבונות, ${r.entries} פקודות${r.docs ? `, ${r.docs} מסמכים (חשבוניות/קבלות/זיכויים) ו־${r.contacts} לקוחות` : ""}`); location.hash = r.docs && !r.entries ? "#/sales" : "#/settings?t=accounts"; } catch (ex) { fail(ex); $('#kgo').disabled = false; $('#kgo').textContent = 'ייבא'; }
     };
   } else if (tab === 'numbering') {
     const kinds = ['sale_invoice', 'sale_invoice_receipt', 'sale_receipt', 'sale_credit'];

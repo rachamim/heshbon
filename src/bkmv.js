@@ -12,6 +12,19 @@ const B110 = [['code', 4], ['rec', 9], ['vat', 9], ['acct', 15], ['name', 50], [
   ['city', 30], ['zip', 8], ['country', 30], ['cc', 2], ['parent', 15], ['open', 15], ['debit', 15], ['credit', 15], ['sort', 4],
   ['cid', 9], ['branch', 7], ['fopen', 15], ['fcur', 3], ['res', 16]];
 
+// מסמכים (ריווחית, חשבונית ירוקה וכו'): כותרת, שורות, אמצעי תשלום, פריטים — לפי הוראות 1.31
+const C100 = [['code', 4], ['rec', 9], ['vat', 9], ['type', 3], ['num', 20], ['date', 8], ['time', 4], ['name', 50], ['street', 50], ['house', 10],
+  ['city', 30], ['zip', 8], ['country', 30], ['cc', 2], ['phone', 15], ['cvat', 9], ['valdate', 8], ['famt', 15], ['cur', 3], ['gross', 15],
+  ['disc', 15], ['net', 15], ['vatamt', 15], ['total', 15], ['wht', 12], ['ckey', 15], ['match', 10], ['x1', 8], ['cancel', 1]];
+const D110 = [['code', 4], ['rec', 9], ['vat', 9], ['type', 3], ['num', 20], ['line', 4], ['btype', 3], ['bnum', 20], ['ttype', 1], ['sku', 20],
+  ['desc', 30], ['maker', 50], ['serial', 30], ['unit', 20], ['qty', 17], ['price', 15], ['ldisc', 15], ['ltotal', 15], ['rate', 4]];
+const D120 = [['code', 4], ['rec', 9], ['vat', 9], ['type', 3], ['num', 20], ['line', 4], ['method', 1], ['bank', 10], ['branch', 10], ['acct', 15],
+  ['cheque', 10], ['due', 8], ['amt', 15]];
+const M100 = [['code', 4], ['rec', 9], ['vat', 9], ['uni', 20], ['ssku', 20], ['sku', 20], ['name', 50], ['cls', 10], ['clsdesc', 30], ['unit', 20]];
+// סוגי מסמכים שנקלטים: 305 חשבונית מס, 310 ריכוז, 320 חשבונית מס קבלה, 330 זיכוי, 400 קבלה
+const DOC_KIND = { 305: 'sale_invoice', 310: 'sale_invoice', 320: 'sale_invoice_receipt', 330: 'sale_credit', 400: 'sale_receipt' };
+const PAY = { 1: 'cash', 2: 'cheque', 3: 'credit', 4: 'transfer', 5: 'other', 9: 'other' };
+
 function slice(line, spec) {
   const o = {}; let p = 0;
   for (const [n, w] of spec) { o[n] = line.slice(p, p + w); p += w; }
@@ -24,6 +37,7 @@ function parse(buffer) {
   const text = Buffer.isBuffer(buffer) ? iconv.decode(buffer) : String(buffer);
   const lines = text.split(/\r?\n/);
   const accounts = []; const moves = []; let header = null;
+  const docs = new Map(); const items = []; const dkey = (r) => `${Number(r.type)}|${r.num.trim()}`;
   for (const l of lines) {
     const code = l.slice(0, 4);
     if (code === 'B110') {
@@ -34,6 +48,20 @@ function parse(buffer) {
       const r = slice(l, B100);
       moves.push({ txn: r.txn.trim(), batch: r.batch.trim(), line: Number(r.line), type: r.txtype.trim(), ref: r.ref.replace(/^0+/, '').trim(),
         details: r.details.trim(), date: ymd(r.date), acct: r.acct.trim(), dc: r.dc, amount: signed(r.amt) });
+    } else if (code === 'C100') {
+      const r = slice(l, C100);
+      docs.set(dkey(r), { type: Number(r.type), number: r.num.trim(), date: ymd(r.date), name: r.name.trim(), street: r.street.trim(), house: r.house.trim(),
+        city: r.city.trim(), phone: r.phone.trim(), taxId: r.cvat.trim().replace(/^0+$/, ''), net: signed(r.net), vat: signed(r.vatamt), total: signed(r.total),
+        cancelled: r.cancel.trim() === '1', lines: [], payments: [] });
+    } else if (code === 'D110') {
+      const r = slice(l, D110); const d = docs.get(dkey(r));
+      if (d) d.lines.push({ description: r.desc.trim(), quantity: signed(r.qty) / 10000, unit_price: signed(r.price) / 100, total: signed(r.ltotal) });
+    } else if (code === 'D120') {
+      const r = slice(l, D120); const d = docs.get(dkey(r));
+      if (d) d.payments.push({ method: PAY[Number(r.method)] || 'other', bank: r.bank.trim().replace(/^0+/, ''), branch: r.branch.trim().replace(/^0+/, ''),
+        account: r.acct.trim().replace(/^0+/, ''), cheque: r.cheque.trim().replace(/^0+/, ''), due: ymd(r.due), amount: signed(r.amt) });
+    } else if (code === 'M100') {
+      const r = slice(l, M100); items.push({ sku: r.sku.trim() || r.uni.trim(), name: r.name.trim(), unit: r.unit.trim(), cls: r.clsdesc.trim() });
     } else if (code === 'A100') header = { vatId: l.slice(13, 22) };
   }
   // קיבוץ לפקודות: לפי מספר תנועה; תנועות לא מאוזנות סמוכות מאוחדות עד שמתאזנות
@@ -46,7 +74,7 @@ function parse(buffer) {
     if (sum === 0) { entries.push(group); pending = null; } else pending = group;
   }
   if (pending) entries.push(pending);
-  return { header, accounts, entries, moveCount: moves.length };
+  return { header, accounts, entries, moveCount: moves.length, docs: [...docs.values()], items };
 }
 
 function guessType(a) {
@@ -94,8 +122,8 @@ function guessRole(a) {
 // mode: 'full' = כל התנועות, 'opening' = רק יתרות פתיחה לתאריך cutoff
 function importInto(db, companyId, buffer, { mode = 'full', cutoff = null, from = null } = {}) {
   const data = parse(buffer);
-  if (!data.accounts.length && !data.entries.length) throw L.httpErr(400, 'הקובץ לא נראה כמו BKMVDATA. ודא שזה הקובץ מתיקיית OPENFRMT.');
-  const result = { accountsCreated: 0, accountsReused: 0, entries: 0, skipped: 0, mode };
+  if (!data.accounts.length && !data.entries.length && !data.docs.length) throw L.httpErr(400, 'הקובץ לא נראה כמו BKMVDATA. ודא שזה הקובץ מתיקיית OPENFRMT.');
+  const result = { accountsCreated: 0, accountsReused: 0, entries: 0, skipped: 0, mode, docs: 0, docsSkipped: 0, contacts: 0, items: data.items.length };
   const tx = db.transaction(() => {
     const map = new Map(); // קוד חיצוני -> id
     const assigned = new Set();
@@ -151,10 +179,47 @@ function importInto(db, companyId, buffer, { mode = 'full', cutoff = null, from 
         } catch (err) { result.skipped++; }
       }
     }
+    // מסמכים: אם בקובץ יש גם פקודות יומן — המסמכים נשמרים בלי רישום כפול בספרים
+    if (mode !== 'opening') importDocs(db, companyId, data, { post: !data.entries.length, from }, result);
     audit(db, companyId, 'bkmv.import', result);
   });
   tx();
   return result;
 }
 
-module.exports = { parse, importInto, guessType };
+function importDocs(db, companyId, data, { post, from }, result) {
+  const D = require('./documents');
+  const ag = (n) => Math.abs(n) / 100;
+  for (const d of data.docs) {
+    const kind = DOC_KIND[d.type];
+    if (!kind || d.cancelled || !d.date || (from && d.date < from) || !d.total) { result.docsSkipped++; continue; }
+    if (db.prepare('SELECT 1 FROM documents WHERE company_id = ? AND kind = ? AND number = ?').get(companyId, kind, d.number)) { result.docsSkipped++; continue; }
+    const before = db.prepare('SELECT COUNT(*) n FROM contacts WHERE company_id = ?').get(companyId).n;
+    const pay = d.payments[0];
+    const r = D.createDocument(db, companyId, {
+      kind, number: d.number, date: d.date, contact_name: d.name || 'לקוח מזדמן', contact_tax_id: d.taxId || null,
+      net: kind === 'sale_receipt' ? ag(d.total) : ag(d.net), vat: kind === 'sale_receipt' ? 0 : ag(d.vat), vat_exempt: kind !== 'sale_receipt' && !d.vat,
+      description: d.lines.map(l => l.description).filter(Boolean).slice(0, 3).join(' · ').slice(0, 200) || null,
+      lines: d.lines.filter(l => l.description).map(l => ({ description: l.description, quantity: l.quantity || 1, unit_price: Math.abs(l.unit_price) })),
+      payment_method: pay ? pay.method : null, no_post: !post, imported: true,
+    });
+    // פרטי קשר שלא נשמרים במסמך
+    const c = db.prepare('SELECT c.* FROM contacts c JOIN documents d ON d.contact_id = c.id WHERE d.id = ?').get(r.id);
+    if (c) {
+      const addr = [d.street, d.house, d.city].filter(Boolean).join(' ');
+      db.prepare('UPDATE contacts SET tax_id = COALESCE(tax_id, ?), phone = COALESCE(phone, ?), address = COALESCE(address, ?) WHERE id = ?').run(d.taxId || null, d.phone || null, addr || null, c.id);
+    }
+    if (db.prepare('SELECT COUNT(*) n FROM contacts WHERE company_id = ?').get(companyId).n > before) result.contacts++;
+    // צ'קים שהתקבלו בקבלה — לרשימת הצ'קים במשמרת (אם יש טבלה)
+    for (const p of d.payments.filter(p => p.method === 'cheque' && p.cheque)) {
+      try {
+        db.prepare(`INSERT INTO cheques(company_id, direction, number, contact_name, amount, issue_date, due_date, status, source, note)
+          VALUES (?,?,?,?,?,?,?,?,?,?)`).run(companyId, 'in', p.cheque, d.name, Math.abs(p.amount), d.date, p.due || d.date,
+          (p.due || d.date) > new Date().toISOString().slice(0, 10) ? 'pending' : 'cleared', 'bkmv', `קבלה ${d.number}${p.bank ? ` · בנק ${p.bank}-${p.branch}` : ''}`);
+      } catch { }
+    }
+    result.docs++;
+  }
+}
+
+module.exports = { parse, importInto, guessType, DOC_KIND };
