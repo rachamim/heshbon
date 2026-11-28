@@ -61,7 +61,7 @@ function createApp(db) {
     const dbFile = process.env.DB_FILE || path.join(__dirname, 'data', 'heshbon.db');
     fs.writeFileSync(dbFile + '.restore', req.file.buffer);
     res.json({ ok: true, restarting: true });
-    setTimeout(() => process.exit(0), 300); // השרת עולה מחדש ומחליף את הקובץ לפני הפתיחה
+    setTimeout(() => process.exit(1), 300); // יציאה עם קוד שגיאה כדי שהשרת יעלה מחדש ומחליף את הקובץ לפני הפתיחה
   });
   app.post('/api/setup', (req, res) => {
     if (getSetting('pw_hash')) return res.status(400).json({ error: 'כבר הוגדרה סיסמה' });
