@@ -106,6 +106,7 @@ const ROUTES = {
   'journal': ['פקודות יומן', pageJournal, '📒'],
   'connections': ['חיבורים', pageConnections, '🔌'],
   'requests': ['בקשות ושינויים', pageRequests, '💬'],
+  'clients': ['לקוחות ובקשות', pageHub, '🧭'],
   'help': ['חוברת הדרכה', pageHelp, '📘'],
   'settings': ['הגדרות', pageSettings, '⚙️'],
 };
@@ -123,12 +124,12 @@ async function render() {
       <div class="logo"><img class="mark" src="/kolmus-mark.png" alt=""><span>קולמוס חשבונות<small>הנהלת חשבונות פנימית${state.features && state.features.version ? ' · גרסה ' + e(state.features.version) : ''}</small></span></div>
       <select id="company-select">${state.companies.map(c => `<option value="${c.id}" ${c.id === state.cid ? 'selected' : ''}>${e(c.name)}${c.active ? '' : ' (לא פעילה)'}</option>`).join('')}
         ${state.user?.role === 'admin' ? '<option value="new">+ חברה חדשה…</option>' : ''}</select>
-      <nav>${Object.entries(ROUTES).filter(([k]) => !(isNP() && k === 'vat')).map(([k, [t0, , ic]]) => { const t = (isNP() && NP_LABELS[k]) || t0; return (k === 'reports' ? '<div class="sep"></div>' : '') +
+      <nav>${Object.entries(ROUTES).filter(([k]) => !(isNP() && k === 'vat') && !(k === 'clients' && !(state.features?.hub === 'hub' && state.user?.role === 'admin'))).map(([k, [t0, , ic]]) => { const t = (isNP() && NP_LABELS[k]) || t0; return (k === 'reports' ? '<div class="sep"></div>' : '') +
         `<a href="#/${k}" class="${k === route ? 'active' : ''}"><span>${ic}</span>${t}${k === 'todo' && overdue ? `<span class="badge">${overdue}</span>` : ''}${k === 'inbox' && state._inbox ? `<span class="badge">${state._inbox}</span>` : ''}</a>`; }).join('')}
         <div class="sep"></div><a id="logout">↩ יציאה${state.user ? ` <span class="muted small">(${e(state.user.name)})</span>` : ''}</a></nav>
     </aside>
     <main class="main"><div class="helpbar no-print"><input id="helpq" type="search" autocomplete="off" placeholder="🔎 מה רוצים לעשות? למשל: לחבר מייל, להעלות תנועות בנק, עובד חדש"><div id="helpres" class="helpres" hidden></div></div><div id="upd"></div><div id="page"><div class="muted">טוען…</div></div></main></div>`;
-  showUpdateBanner();
+  showUpdateBanner(); showWhatsNew();
   $('#company-select').onchange = async (ev) => {
     if (ev.target.value === 'new') { ev.target.value = state.cid || ''; return newCompanyModal(); }
     state.cid = Number(ev.target.value); localStorage.setItem('cid', state.cid); await loadAccounts(); render();
@@ -1390,14 +1391,14 @@ async function pageRequests(el) {
   const ST = { sent: 'נשלח', done: '✔ בוצע', rejected: 'לא יבוצע' };
   el.innerHTML = `<h1>בקשות ושינויים</h1>
     <div class="card"><h2>מה היית רוצה שהתוכנה תעשה?</h2>
-      <p class="muted small">כותבים במילים פשוטות מה חסר, מה לא נוח או מה לא עובד. הבקשה נשלחת במייל ל־${e(r.to)}, והתיקון מגיע אליך בעדכון הבא של התוכנה.</p>
+      <p class="muted small">כותבים במילים פשוטות מה חסר, מה לא נוח או מה לא עובד. ${r.hub ? 'הבקשה מגיעה ישר אלינו, והתשובה ("בוצע") חוזרת לכאן.' : `הבקשה נשלחת במייל ל־${e(r.to)}, והתיקון מגיע אליך בעדכון הבא של התוכנה.`}</p>
       <form id="rqf" class="form c3">
         <label class="f full">מה צריך (משפט אחד)<input name="title" required placeholder="למשל: להוסיף כפתור שמדפיס את כל החשבוניות של החודש"></label>
         <label class="f full">פירוט (לא חובה)<textarea name="details" rows="4" placeholder="איך זה צריך לעבוד, דוגמה, ממתי זה דחוף…"></textarea></label>
         <label class="f">דחיפות<select name="priority"><option value="normal">רגיל</option><option value="urgent">דחוף — מפריע לעבודה</option><option value="idea">רעיון לעתיד</option></select></label>
         <label class="f">באיזה מסך<select name="screen"><option value="">—</option>${Object.values(ROUTES).map(([t]) => `<option>${e(t)}</option>`).join('')}</select></label>
       </form><div class="actions"><button class="primary" id="rqsend">שלח בקשה</button></div>
-      ${r.canSend ? '' : '<div class="muted small">טיפ: אחרי חיבור תיבת מייל בדף "חיבורים", הבקשות יישלחו לבד. עד אז — נפתח מייל מוכן ולוחצים "שלח".</div>'}</div>
+      ${r.canSend || r.hub ? '' : '<div class="muted small">טיפ: אחרי חיבור תיבת מייל בדף "חיבורים", הבקשות יישלחו לבד. עד אז — נפתח מייל מוכן ולוחצים "שלח".</div>'}</div>
     <div class="card"><h2>בקשות קודמות</h2>${r.list.length ? `<table><tr><th>#</th><th>תאריך</th><th>מה</th><th>דחיפות</th><th>מצב</th><th></th></tr>
       ${r.list.map(x => `<tr><td>${x.id}</td><td>${fmtDate(x.created_at.slice(0, 10))}</td><td>${e(x.title)}${x.details ? `<div class="muted small">${e(x.details)}</div>` : ''}${x.answer ? `<div class="small ok">${e(x.answer)}</div>` : ''}</td>
         <td>${PR[x.priority] || ''}</td><td>${ST[x.status] || x.status}${x.status === 'sent' && !x.sent_ok ? ' <span class="muted small">(דרך המייל שלך)</span>' : ''}</td>
@@ -2002,4 +2003,39 @@ async function onboardingCard() {
 }
 function bindOnboardingCard(el) {
   const b = $('#obhide', el); if (b) b.onclick = async () => { await post('/api/onboarding/done', {}); $('#obcard', el).remove(); };
+}
+
+// ---------- מה חדש (פעם אחת אחרי עדכון) ----------
+async function showWhatsNew() {
+  if (state._wnChecked) return; state._wnChecked = true;
+  let w; try { w = await api('/api/whatsnew'); } catch { return; }
+  if (!w.items || !w.items.length) return;
+  modal('✨ מה חדש בתוכנה', `<p class="muted small">עודכנה לגרסה ${e(w.version)}.</p>${w.items.map(x => `<h3 style="margin:10px 0 4px">גרסה ${e(x.v)}</h3><ul>${x.items.map(i => `<li>${e(i)}</li>`).join('')}</ul>`).join('')}
+    <div class="actions"><button class="primary" id="wnok">הבנתי</button></div>`, { onOpen: (m, close) => { $('#wnok', m).onclick = async () => { await post('/api/whatsnew/seen', {}); close(); }; } });
+}
+
+// ---------- לקוחות ובקשות (מרכז — רק בהתקנה של הספק) ----------
+async function pageHub(el) {
+  const d = await api('/api/hub'); const tab = qp('t') || 'req'; const st = qp('s') || 'open';
+  const PRI = { urgent: '🔴 דחוף', normal: 'רגיל', idea: '💡 רעיון' };
+  const cmpV = (a, b) => { const x = String(a || '0').split('.').map(Number), y = String(b || '0').split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
+  const reqs = d.requests.filter(r => st === 'all' || (st === 'open' ? ['new', 'working'].includes(r.status) : !['new', 'working'].includes(r.status)));
+  el.innerHTML = `<h1>לקוחות ובקשות</h1>
+    <div class="tabs"><a class="${tab === 'req' ? 'active' : ''}" href="#/clients?t=req">בקשות (${d.requests.filter(r => ['new', 'working'].includes(r.status)).length} פתוחות)</a><a class="${tab === 'cl' ? 'active' : ''}" href="#/clients?t=cl">יומן לקוחות (${d.clients.length})</a></div>
+    ${tab === 'req' ? `<div class="row" style="margin-bottom:10px">${[['open', 'פתוחות'], ['closed', 'סגורות'], ['all', 'הכל']].map(([k, l]) => `<a class="btn small ${st === k ? 'primary' : ''}" href="#/clients?t=req&s=${k}">${l}</a>`).join('')}</div>
+      <div class="card">${reqs.length ? reqs.map(r => `<div class="hubreq" data-id="${r.id}" style="border-bottom:1px solid var(--line,#eee);padding:10px 0">
+        <div class="row between"><div><b>${e(r.title)}</b> <span class="small">${PRI[r.priority] || ''}</span><div class="small muted">${e(r.client_name || '')} · ${e(r.user_name || '')} · ${e(r.screen || '')} · גרסה ${e(r.version || '')} · ${fmtDate(String(r.created_at).slice(0, 10))}</div>
+          ${r.details ? `<div class="small" style="white-space:pre-wrap;margin-top:4px">${e(r.details)}</div>` : ''}</div></div>
+        <div class="row" style="margin-top:6px"><select class="hs">${Object.entries(d.statuses).map(([k, l]) => `<option value="${k}" ${r.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <input class="ha" placeholder="תשובה ללקוח (תופיע אצלו)" value="${e(r.answer || '')}" style="flex:1"><button class="small primary hsave">שמור</button></div></div>`).join('') : '<div class="empty">אין בקשות כאן.</div>'}</div>`
+    : `<div class="grid c2">${d.clients.map(c => `<div class="card" data-cid="${c.id}"><div class="row between"><h2>${e(c.name || 'ללא שם')}</h2>${c.open_count ? `<span class="pill warn">${c.open_count} פתוחות</span>` : '<span class="pill ok">אין פתוחות</span>'}</div>
+        <div class="small">${c.url ? `<a href="${e(c.url)}" target="_blank" rel="noopener" dir="ltr">${e(c.url.replace(/^https?:\/\//, ''))}</a> · ` : ''}גרסה ${e(c.version || '?')} ${cmpV(c.version, d.version) < 0 ? '<span class="pill bad">לא מעודכנת</span>' : '✓'} · נראתה לאחרונה ${e(String(c.last_seen || '').slice(0, 16))}</div>
+        ${c.companies ? `<div class="small muted">${e(c.companies)}</div>` : ''}
+        <label class="f" style="margin-top:8px">איש קשר<input class="cc" value="${e(c.contact || '')}" placeholder="שם, טלפון, מייל"></label>
+        <label class="f">הערות ושינויים מיוחדים ללקוח הזה<textarea class="cn" rows="3">${e(c.notes || '')}</textarea></label>
+        <label class="f">מתגים — תכונות שנדלקות רק אצלו<input class="cf" dir="ltr" value="${e(JSON.stringify(c.flags || {}))}"></label>
+        <div class="actions"><button class="small primary csave">שמור</button><span class="small muted">${c.total_count} בקשות בסך הכל</span></div></div>`).join('') || '<div class="empty">עוד אין לקוחות מחוברים.</div>'}</div>`}`;
+  $$('.hubreq', el).forEach(x => $('.hsave', x).onclick = async () => { try { await put(`/api/hub/requests/${x.dataset.id}`, { status: $('.hs', x).value, answer: $('.ha', x).value, scope: $('.hs', x).value === 'done_all' ? 'all' : $('.hs', x).value === 'done_client' ? 'client' : null }); toast('נשמר — הלקוח יראה את זה'); } catch (ex) { fail(ex); } });
+  $$('[data-cid]', el).forEach(x => $('.csave', x).onclick = async () => { let flags; try { flags = JSON.parse($('.cf', x).value || '{}'); } catch { return toast('המתגים לא בפורמט נכון, למשל {"x":true}', true); }
+    try { await put(`/api/hub/clients/${x.dataset.cid}`, { contact: $('.cc', x).value, notes: $('.cn', x).value, flags }); toast('נשמר'); } catch (ex) { fail(ex); } });
 }

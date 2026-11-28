@@ -63,6 +63,10 @@ function createApp(db) {
   const pub = (u) => u && ({ id: u.id, name: u.name, username: u.username, role: u.role, must_change: !!u.must_change });
 
   // קישור צפייה ללקוח (בלי כניסה) — מסמך ממוחשב / הצעת מחיר עם אישור
+  // מרכז לקוחות: התקנות לקוחות מדווחות לכאן (מוגן בסוד משותף HUB_TOKEN)
+  const HUB = require('./src/hub'); HUB.ensure(db);
+  app.post('/hub/request', express.json({ limit: '100kb' }), (req, res) => { try { if (HUB.role() !== 'hub' || !HUB.tokenOk(req)) return res.status(403).json({ error: 'אין הרשאה' }); res.json(HUB.receiveRequest(db, req.body.client, req.body.request || {})); } catch (e) { res.status(e.status || 500).json({ error: e.message }); } });
+  app.post('/hub/sync', express.json({ limit: '50kb' }), (req, res) => { try { if (HUB.role() !== 'hub' || !HUB.tokenOk(req)) return res.status(403).json({ error: 'אין הרשאה' }); HUB.upsertClient(db, req.body.client); res.json(HUB.answersFor(db, req.body.client.install_id)); } catch (e) { res.status(e.status || 500).json({ error: e.message }); } });
   app.get('/d/:token', (req, res) => { const S2 = require('./src/sales'); const html = /^[a-f0-9]{32}$/.test(req.params.token) ? S2.shareHtml(db, req.params.token) : null; if (!html) return res.status(404).send('המסמך לא נמצא'); res.type('html').send(html); });
   app.post('/d/:token/approve', express.urlencoded({ extended: false }), (req, res) => {
     const p = db.prepare(`SELECT id, company_id FROM proposals WHERE share_token = ? AND kind = 'quote' AND status = 'open'`).get(req.params.token);
@@ -291,7 +295,16 @@ function createApp(db) {
 
   // ---------- מסמכים ----------
   app.get('/api/c/:cid/documents', h((req) => D.listDocuments(db, cid(req), req.query)));
-  app.get('/api/features', h(() => ({ ai: AI.enabled(), version: require('./package.json').version, updates: !!process.env.HESHBON_BASE })));
+  app.get('/api/features', h(() => ({ ai: AI.enabled(), version: require('./package.json').version, updates: !!process.env.HESHBON_BASE, hub: HUB.role(), flags: HUB.flags(db) })));
+  // מה חדש: מה השתנה מאז הפעם האחרונה שהמשתמש ראה
+  const CL = require('./src/changelog');
+  app.get('/api/whatsnew', h((req) => { const seen = getSetting('seen_version_' + req.user.id); const v = require('./package.json').version; if (!seen) { setSetting('seen_version_' + req.user.id, v); return { items: [] }; } return { items: CL.since(seen), version: v }; }));
+  app.post('/api/whatsnew/seen', h((req) => { setSetting('seen_version_' + req.user.id, require('./package.json').version); return { ok: true }; }));
+  // מרכז לקוחות ובקשות (רק בהתקנת המרכז, רק מנהל)
+  const hubOnly = (req) => { adminOnly(req); if (HUB.role() !== 'hub') throw L.httpErr(404, 'זו לא התקנת המרכז'); };
+  app.get('/api/hub', h((req) => { hubOnly(req); HUB.upsertClient(db, HUB.identity(db, baseStored())); return { ...HUB.overview(db), statuses: HUB.STATUS }; }));
+  app.put('/api/hub/requests/:id', h((req) => { hubOnly(req); return HUB.updateRequest(db, Number(req.params.id), req.body); }));
+  app.put('/api/hub/clients/:id', h((req) => { hubOnly(req); return HUB.updateClient(db, Number(req.params.id), req.body); }));
 
   AI.setKeyGetter(() => getSetting('anthropic_api_key'));
 
@@ -340,14 +353,15 @@ function createApp(db) {
 
   // ---------- בקשות ושינויים (נשלחות במייל לרמי) ----------
   const REQ_TO = () => getSetting('requests_to') || 'ramidamri@gmail.com';
-  app.get('/api/requests', h(() => ({ to: REQ_TO(), list: db.prepare('SELECT * FROM requests ORDER BY id DESC').all(),
+  app.get('/api/requests', h(async () => ({ hub: await HUB.sync(db, baseStored()).then(() => true).catch(() => false) && HUB.role() !== 'none', to: REQ_TO(), list: db.prepare('SELECT * FROM requests ORDER BY id DESC').all(),
     canSend: !!db.prepare(`SELECT 1 FROM connections WHERE type = 'imap' AND active = 1`).get() })));
   app.put('/api/requests/settings', h((req) => { setSetting('requests_to', String(req.body.to || '').trim()); return { ok: true }; }));
   app.post('/api/requests', h(async (req) => {
     const b = req.body; if (!b.title) throw L.httpErr(400, 'כתוב בקצרה מה צריך');
     const version = require('./package.json').version;
-    const r = db.prepare('INSERT INTO requests(title, details, priority, screen, version) VALUES (?,?,?,?,?)').run(b.title, b.details || null, b.priority || 'normal', b.screen || null, version);
+    const r = db.prepare('INSERT INTO requests(title, details, priority, screen, version, user_name) VALUES (?,?,?,?,?,?)').run(b.title, b.details || null, b.priority || 'normal', b.screen || null, version, req.user ? req.user.name : null);
     const id = Number(r.lastInsertRowid);
+    try { if (await HUB.sendRequest(db, db.prepare('SELECT * FROM requests WHERE id = ?').get(id), baseStored())) { db.prepare('UPDATE requests SET sent_ok = 1 WHERE id = ?').run(id); return { id, sent: true, hub: true }; } } catch { /* המרכז לא זמין — נשמר ויישלח בסנכרון הבא; ממשיכים למייל */ }
     const PR = { urgent: 'דחוף', normal: 'רגיל', idea: 'רעיון' };
     const subject = `[חשבון] בקשה #${id}: ${b.title}`;
     const text = `בקשה חדשה מתוכנת "חשבון"\n\nמה צריך: ${b.title}\nדחיפות: ${PR[b.priority] || 'רגיל'}\nמסך: ${b.screen || '—'}\n\nפירוט:\n${b.details || '—'}\n\nגרסה: ${version} · ${new Date().toLocaleString('he-IL')}\n\n(לביצוע: להעביר ל-Claude ולכתוב "תבדוק בקשות לתוכנת חשבון")`;
@@ -673,6 +687,8 @@ function createApp(db) {
     setTimeout(tick, 15000); setInterval(tick, 10 * 60 * 1000);
     // משימות יומיות: חשבוניות חוזרות, תזכורות תשלום, חבילה לרו"ח — פעם ביום ב-08:00 לפי שעון ישראל
     let lastDay = null;
+    // מרכז לקוחות: דופק, בקשות שלא הגיעו, תשובות ומתגים — אחרי ההפעלה וכל 3 שעות
+    { const hs = () => require('./src/hub').sync(db, process.env.PUBLIC_URL || getSetting('public_base') || '').catch(() => { }); setTimeout(hs, 20000); setInterval(hs, 3 * 3600e3); }
     setInterval(() => { const now = new Date(Date.now() + 2 * 3600e3); const day = now.toISOString().slice(0, 10); if (now.getUTCHours() >= 8 && day !== lastDay) { lastDay = day; app.salesDaily(); } }, 15 * 60 * 1000);
     // תיקיית הקליטה נבדקת כל 2 דקות
     const ftick = () => { try { const r = FOLD.scan(db, FILES); if (r.documents) IN.extractPending(db, FILES, AI).catch(() => { }); } catch { } };

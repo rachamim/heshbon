@@ -522,3 +522,26 @@ test('עמותה (מלכ"ר): קבלה כהכנסה ישירה, בלי חשבו�
   assert.ok(!NP.isNonprofit(db, co));
   assert.ok(D.createDocument(db, co, { kind: 'sale_invoice', date: '2026-03-01', contact_name: 'לקוח', net: 100 }).id);
 });
+
+test('מרכז לקוחות: בקשה מגיעה, תשובה ומתגים חוזרים ללקוח; מה חדש', () => {
+  const HUB = require('../src/hub'); const CL = require('../src/changelog');
+  const hub = DB.open(':memory:'); HUB.ensure(hub);
+  const cli = DB.open(':memory:'); HUB.ensure(cli);
+  L.createCompany(cli, { name: 'הארגון לקידום ספורט העידוד', entity_type: 'nonprofit' });
+  const who = HUB.identity(cli, 'https://kolmus-amutot.up.railway.app');
+  assert.match(who.install_id, /^[a-f0-9]{24}$/); assert.equal(who.name, 'הארגון לקידום ספורט העידוד');
+  const rid = cli.prepare(`INSERT INTO requests(title, priority, user_name) VALUES ('להוסיף דוח נוכחות', 'idea', 'טלי')`).run().lastInsertRowid;
+  const row = cli.prepare('SELECT * FROM requests WHERE id = ?').get(rid);
+  HUB.receiveRequest(hub, who, row); HUB.receiveRequest(hub, who, row); // פעמיים — לא כפול
+  let o = HUB.overview(hub);
+  assert.equal(o.clients.length, 1); assert.equal(o.requests.length, 1); assert.equal(o.requests[0].user_name, 'טלי'); assert.equal(o.clients[0].open_count, 1);
+  HUB.updateRequest(hub, o.requests[0].id, { status: 'done_client', answer: 'נוסף אצלכם' });
+  HUB.updateClient(hub, o.clients[0].id, { flags: { attendance: true }, contact: 'טלי' });
+  const res = HUB.answersFor(hub, who.install_id);
+  assert.deepEqual(res.flags, { attendance: true });
+  HUB.applyAnswers(cli, res.answers);
+  const after = cli.prepare('SELECT * FROM requests WHERE id = ?').get(rid);
+  assert.equal(after.status, 'done'); assert.equal(after.answer, 'נוסף אצלכם');
+  assert.throws(() => HUB.upsertClient(hub, { install_id: 'bad' }));
+  assert.ok(CL.since('1.21.0').some(e => e.v === '1.22.0')); assert.equal(CL.since(CL.LOG[0].v).length, 0);
+});
