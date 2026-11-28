@@ -54,8 +54,10 @@ function createApp(db) {
   const startSession = (res, userId) => {
     const t = crypto.randomBytes(24).toString('hex');
     db.prepare('INSERT INTO sessions(token, user_id) VALUES (?,?)').run(t, userId);
-    res.setHeader('Set-Cookie', `sid=${t}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${60 * 60 * 24 * 30}${CLOUD ? '; Secure' : ''}`);
+    setSid(res, t);
   };
+  // נשארים מחוברים עד שלוחצים "יציאה": העוגייה לשנה, ומתחדשת בכל פתיחה של התוכנה
+  function setSid(res, t) { res.setHeader('Set-Cookie', `sid=${t}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${60 * 60 * 24 * 365}${CLOUD ? '; Secure' : ''}`); }
   const minLen = CLOUD ? 10 : 6;
   const hasUsers = () => !!db.prepare('SELECT 1 FROM users LIMIT 1').get();
   const pub = (u) => u && ({ id: u.id, name: u.name, username: u.username, role: u.role, must_change: !!u.must_change });
@@ -67,7 +69,7 @@ function createApp(db) {
     if (p) { db.prepare(`UPDATE proposals SET status = 'approved', approved_at = datetime('now'), approved_name = ? WHERE id = ?`).run(String(req.body.name || '').slice(0, 80), p.id); DB.audit(db, p.company_id, 'proposal.approved', { id: p.id, name: req.body.name }); }
     res.redirect(`/d/${req.params.token}`);
   });
-  app.get('/api/session', (req, res) => { const u = userOf(req); res.json({ authed: !!u, user: pub(u), needsSetup: !hasUsers(), cloud: CLOUD }); });
+  app.get('/api/session', (req, res) => { const u = userOf(req); if (u) setSid(res, cookieToken(req)); res.json({ authed: !!u, user: pub(u), needsSetup: !hasUsers(), cloud: CLOUD }); });
 
   // שחזור מסד נתונים מלא (העברה לענן / שחזור גיבוי) — רק עם מפתח סודי שמוגדר בשרת
   app.post('/api/admin/restore', multer({ storage: multer.memoryStorage(), limits: { fileSize: 500 * 1024 * 1024 } }).single('file'), (req, res) => {
