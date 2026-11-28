@@ -913,7 +913,7 @@ async function inboxModal(it) {
 
 // ---------- חיבורים ----------
 async function pageConnections(el) {
-  const { connections, ai } = await api('/api/connections');
+  const [{ connections, ai }, fold] = await Promise.all([api('/api/connections'), api('/api/folders')]);
   const mails = connections.filter(c => c.type === 'imap');
   el.innerHTML = `<h1>חיבורים</h1>
   <div class="grid2">
@@ -929,8 +929,16 @@ async function pageConnections(el) {
       <div class="${ai.enabled ? 'ok' : 'muted'}">${ai.enabled ? '● מופעל' : 'לא מופעל'}</div>
       ${ai.fromEnv ? '' : `<form id="aif" class="row" style="margin-top:8px"><input name="key" type="password" placeholder="sk-ant-…" style="flex:1"><button class="primary">שמור</button></form>`}</div>
 
+    <div class="card"><h2>📁 תיקיית קליטה במחשב</h2>
+      <p class="muted small">הכי פשוט: גוררים קבצים לתיקייה, והתוכנה קולטת אותם לבד תוך 2 דקות.<br>
+      • <b>מסמכים</b> — חשבוניות, קבלות והזמנות (PDF או תמונה, גם סריקות) ← תיבת קליטה.<br>
+      • <b>בנק</b> — לכל חשבון בנק וכרטיס אשראי יש תיקייה משלו. שומרים לשם את האקסל שהורדתם מהאתר ← התנועות נכנסות לבד.</p>
+      <div class="small" dir="ltr" style="text-align:left;background:#f8fafc;padding:6px 8px;border-radius:6px">${e(fold.root)}</div>
+      ${fold.last ? `<div class="muted small" style="margin-top:6px">אחרון: ${e(fold.last.text)}</div>` : ''}
+      <div class="row" style="margin-top:8px">${fold.canOpen ? '<button class="primary small" id="fopen">פתח את התיקייה</button>' : ''}<button class="small" id="fscan">בדוק עכשיו</button></div></div>
+
     <div class="card"><h2>🏦 בנקים וכרטיסי אשראי</h2>
-      <p class="muted small">מורידים מאתר הבנק / חברת האשראי קובץ אקסל של התנועות ומעלים במסך "בנק ואשראי". התוכנה מזהה כפילויות, ומסווגת לבד לפי מה שלמדה.</p>
+      <p class="muted small">מורידים מאתר הבנק / חברת האשראי קובץ אקסל של התנועות, ושומרים בתיקיית הקליטה של החשבון (או מעלים במסך "בנק ואשראי"). התוכנה מזהה כפילויות, ומסווגת לבד לפי מה שלמדה.</p>
       <p class="muted small">חיבור ישיר לבנק אפשרי רק דרך חברה בעלת רישיון "בנקאות פתוחה" (בתשלום חודשי) — אפשר להוסיף בהמשך.</p>
       <a class="btn" href="#/bank">למסך הבנק</a></div>
 
@@ -939,6 +947,8 @@ async function pageConnections(el) {
       <div class="row"><a class="btn" href="#/settings?t=import">ייבוא</a><a class="btn" href="#/reports">ייצוא לרו"ח</a></div></div>
   </div>`;
   $('#addmail', el).onclick = () => mailModal();
+  if ($('#fopen', el)) $('#fopen', el).onclick = () => post('/api/folders/open').catch(fail);
+  $('#fscan', el).onclick = async () => { try { const r = await post('/api/folders/scan'); toast(`נקלטו ${r.documents} מסמכים ו-${r.txns} תנועות בנק${r.errors.length ? ' · ' + r.errors.length + ' שגיאות' : ''}`, !!r.errors.length); render(); } catch (ex) { fail(ex); } };
   $$('[data-edit]', el).forEach(b => b.onclick = () => mailModal(mails.find(c => c.id == b.dataset.edit)));
   $$('[data-del]', el).forEach(b => b.onclick = async () => { if (!confirmInline(b)) return; await del(`/api/connections/${b.dataset.del}`); render(); });
   $$('[data-sync]', el).forEach(b => b.onclick = async () => {

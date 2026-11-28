@@ -17,6 +17,7 @@ const X = require('./src/bkmv-export');
 const AI = require('./src/ai');
 const IN = require('./src/inbox');
 const MAIL = require('./src/mail');
+const FOLD = require('./src/folders');
 
 function createApp(db) {
   const app = express();
@@ -240,6 +241,12 @@ function createApp(db) {
     try { const r = await MAIL.sync(db, FILES, c); IN.extractPending(db, FILES, AI).catch(() => { }); return r; }
     catch (e) { db.prepare(`UPDATE connections SET last_run = datetime('now'), last_status = ? WHERE id = ?`).run('שגיאה: ' + e.message, c.id); throw L.httpErr(400, 'הבדיקה נכשלה: ' + (e.responseText || e.message)); }
   }));
+  app.get('/api/folders', h(() => { let r = null; try { r = FOLD.ensure(db); } catch (e) { r = FOLD.root(); } const last = getSetting('folders_last'); return { root: r, last: last ? { at: last.split('|')[0], text: last.split('|').slice(1).join('|') } : null, canOpen: process.platform === 'win32' }; }));
+  app.post('/api/folders/scan', h(() => { const r = FOLD.scan(db, FILES); IN.extractPending(db, FILES, AI).catch(() => { }); return r; }));
+  app.post('/api/folders/open', h(() => {
+    if (process.platform !== 'win32') throw L.httpErr(400, 'זמין רק במחשב Windows');
+    const r = FOLD.ensure(db); require('child_process').spawn('explorer.exe', [r], { detached: true, stdio: 'ignore' }).unref(); return { ok: true };
+  }));
   app.put('/api/settings/ai', h((req) => { setSetting('anthropic_api_key', String(req.body.key || '').trim()); return { enabled: AI.enabled() }; }));
 
   // סנכרון אוטומטי כל 10 דקות (רק כשהשרת רץ באמת)
@@ -251,6 +258,9 @@ function createApp(db) {
       try { await IN.extractPending(db, FILES, AI); } catch { }
     };
     setTimeout(tick, 15000); setInterval(tick, 10 * 60 * 1000);
+    // תיקיית הקליטה נבדקת כל 2 דקות
+    const ftick = () => { try { const r = FOLD.scan(db, FILES); if (r.documents) IN.extractPending(db, FILES, AI).catch(() => { }); } catch { } };
+    setTimeout(ftick, 5000); setInterval(ftick, 2 * 60 * 1000);
   };
 
   // ---------- עדכון אוטומטי ----------

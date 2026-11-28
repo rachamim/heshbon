@@ -201,3 +201,23 @@ test('תיבת קליטה: כפילות, זיהוי חברה, אישור כהו�
   IN.approve(db, id2, { company_id: cid, kind: 'work_order', note: 'פרויקט א' });
   assert.deepStrictEqual(IN.counts(db), { done: 2 });
 });
+
+test('תיקיית קליטה: מסמכים לתיבה, אקסל בנק לתנועות, הקובץ עובר ל"נקלט"', () => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'intake-')); process.env.HESHBON_INTAKE_DIR = dir;
+  const FOLD = require('../src/folders');
+  const { db, cid } = setup();
+  const baId = B.createBankAccount(db, cid, { kind: 'bank', name: 'פועלים', number: '123' });
+  FOLD.ensure(db);
+  const bankDir = path.join(dir, 'בנק', fs.readdirSync(path.join(dir, 'בנק'))[0]);
+  assert.ok(bankDir.endsWith(`[${baId}]`));
+  const ws = XLSX.utils.aoa_to_sheet([['תאריך', 'תיאור', 'זכות', 'חובה'], ['05/10/2026', 'העברה מלקוח', 5000, ''], ['06/10/2026', 'עמלה', '', 12]]);
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'x');
+  fs.writeFileSync(path.join(bankDir, 'תנועות.xlsx'), XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
+  fs.writeFileSync(path.join(dir, 'מסמכים', 'סריקה.pdf'), Buffer.from('%PDF scan ' + 'z'.repeat(3000)));
+  const FILES = fs.mkdtempSync(path.join(os.tmpdir(), 'files-'));
+  const r = FOLD.scan(db, FILES);
+  assert.deepStrictEqual([r.documents, r.bankFiles, r.txns, r.errors.length], [1, 1, 2, 0]);
+  assert.ok(fs.existsSync(path.join(bankDir, 'נקלט', 'תנועות.xlsx')));
+  delete process.env.HESHBON_INTAKE_DIR;
+});
