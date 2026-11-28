@@ -163,7 +163,7 @@ function createApp(db) {
       const payable = db.prepare(`SELECT COALESCE(SUM(total - paid_amount),0) AS s FROM documents WHERE company_id = ? AND kind = 'purchase_invoice' AND status = 'open'`).get(c.id).s;
       const employees = db.prepare('SELECT COUNT(*) AS n FROM employees WHERE company_id = ? AND active = 1').get(c.id).n;
       return { id: c.id, name: c.name, vat_id: c.vat_id, income: pl.income, profit: pl.profit, banks, pendingBank: pending,
-        vatEstimate: vatNow.payable, vatPeriod: vatNow.period.label, receivable, payable, employees, advance_rate: c.advance_rate };
+        vatEstimate: vatNow.payable, vatPeriod: vatNow.period.label, receivable, payable, employees, advance_rate: c.advance_rate, car: [Number(today.slice(0, 4)), Number(today.slice(0, 4)) - 1].map(y => RP.carCheck(db, c.id, y)).find(x => x.atRisk) || null };
     });
     return { today, companies, deadlines: T.deadlines(db, { today, monthsBack: 12 }).filter(d => d.status === 'open' && (d.overdue || d.days_left <= 21)) };
   }));

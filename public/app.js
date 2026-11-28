@@ -226,6 +226,7 @@ async function pageDashboard(el) {
       </div>
       <div style="margin-top:12px">${c.banks.map(b => `<div class="bank-chip"><span>${b.kind === 'bank' ? '🏦' : '💳'} ${e(b.name)}</span>${money(b.kind === 'bank' ? b.balance : -b.balance)}</div>`).join('') || '<span class="muted small">אין חשבונות בנק. <a data-go="' + c.id + '" data-r="bank">הוסף</a></span>'}</div>
       ${c.pendingBank ? `<div class="alert warn" style="margin:10px 0 0">${c.pendingBank} תנועות בנק/אשראי מחכות לשיוך. <a data-go="${c.id}" data-r="bank">לשיוך ←</a></div>` : ''}
+      ${c.car && c.car.atRisk ? `<div class="alert bad" style="margin:10px 0 0">הוצאות רכב של ${money(c.car.vehicleExp)} בשנת ${c.car.year}, ובתלושים אין שווי רכב. בלי שווי רשום, רשות המסים עלולה לראות בהן הוצאה עודפת ולדרוש מקדמה של 45% (עד כ-${money(c.car.advanceRisk)}). כדאי לשייך כל רכב לעובד ולמלא "שווי רכב חודשי" בכרטיס העובד. <a data-go="${c.id}" data-r="payroll">לעובדים ←</a></div>` : ''}
       ${!c.advance_rate && c.profit > 0 ? `<div class="alert bad" style="margin:10px 0 0">החברה ברווח אבל שיעור המקדמות הוא 0%. מצטבר חוב מס. <a data-go="${c.id}" data-r="settings">עדכן שיעור</a></div>` : ''}
     </div>`).join('')}</div>`;
   $$('[data-go]', el).forEach(a => a.onclick = async () => { state.cid = Number(a.dataset.go); localStorage.setItem('cid', state.cid); await loadAccounts(); location.hash = '#/' + a.dataset.r; render(); });

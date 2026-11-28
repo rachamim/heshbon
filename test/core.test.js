@@ -325,3 +325,13 @@ test('עובד שעתי עם נסיעות, והפקדות לפי קופה', () =
   assert.strictEqual(p.funds[0].name, 'מגדל מקפת');
   assert.strictEqual(p.funds[0].total, 36000 + 39000 + 36000);
 });
+
+test('PCN874: רשומת הפתיחה באותו מבנה בדיוק כמו קובץ אמיתי ששודר ע"י רו"ח', () => {
+  const RP = require('../src/reports');
+  const real = 'O515791994202503120250414+00000000000+000000000+00000000000+000000000000000000+00000000000+000000000+000000000000000000+00000000000';
+  const { db, cid } = setup();
+  const mine = RP.pcn874(db, cid, '2026-03').text.split('\r\n')[0];
+  const shape = (x) => x.slice(25).replace(/\d/g, '9');   // אחרי מזהה+תקופה+סוג+תאריך: מיקום הסימנים והספרות
+  assert.strictEqual(mine.length, real.length);
+  assert.strictEqual(shape(mine), shape(real));
+});

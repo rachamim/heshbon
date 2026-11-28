@@ -64,6 +64,22 @@ function pcn874(db, companyId, ym) {
   return { text, fileName: `PCN874_${vatId}_${p.key.replace('-', '')}.txt`, warnings, salesCount, inputCount, period: p };
 }
 
+// ---------- בדיקת הוצאות רכב מול שווי רכב (מקדמות הוצאות עודפות, סעיף 181ב) ----------
+function carCheck(db, companyId, year) {
+  const from = `${year}-01-01`, to = `${year}-12-31`;
+  const vehicleExp = db.prepare(`SELECT COALESCE(SUM(jl.debit - jl.credit),0) AS s FROM journal_lines jl
+    JOIN journal_entries je ON je.id = jl.entry_id JOIN accounts a ON a.id = jl.account_id
+    WHERE je.company_id = ? AND je.date BETWEEN ? AND ? AND a.type IN ('expense','cogs')
+      AND (a.group_name = 'רכב' OR a.name LIKE '%רכב%' OR a.name LIKE '%דלק%') AND a.name NOT LIKE '%שווי%'`).get(companyId, from, to).s;
+  let carValues = 0;
+  for (const r of db.prepare(`SELECT p.data FROM payslips p JOIN payroll_runs r ON r.id = p.run_id
+      WHERE r.company_id = ? AND r.status = 'posted' AND r.period BETWEEN ? AND ?`).all(companyId, `${year}-01`, `${year}-12`)) {
+    try { carValues += JSON.parse(r.data).carValue || 0; } catch { }
+  }
+  const atRisk = vehicleExp > 0 && carValues === 0;
+  return { year, vehicleExp, carValues, atRisk, advanceRisk: atRisk ? Math.round(vehicleExp * 0.45) : 0 };
+}
+
 // ---------- מרכז הדיווחים ----------
 const LINKS = {
   vat: 'https://www.gov.il/he/service/reporting-or-payment-of-vat-reports',
@@ -125,7 +141,7 @@ function center(db, { today = new Date().toISOString().slice(0, 10) } = {}) {
   return { today, items: out, annual };
 }
 
-module.exports = { pcn874, center, LINKS };
+module.exports = { carCheck, pcn874, center, LINKS };
 
 // ---------- טופס 106 לעובד ודוח 126 שנתי (ריכוז) — דפים להדפסה ----------
 const fmt = (ag) => (Math.round(ag || 0) / 100).toLocaleString('he-IL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
