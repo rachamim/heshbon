@@ -295,6 +295,24 @@ CREATE TABLE IF NOT EXISTS requests (
   created_at TEXT DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS sheets (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER REFERENCES companies(id),
+  file_name TEXT NOT NULL,
+  sheet_name TEXT,
+  file_sha1 TEXT,
+  kind TEXT NOT NULL DEFAULT 'other',
+  headers TEXT,
+  rows TEXT,
+  row_count INTEGER NOT NULL DEFAULT 0,
+  search_text TEXT,
+  summary TEXT,
+  status TEXT NOT NULL DEFAULT 'new',   -- new | imported | archived
+  imported TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS ix_sheets_sha ON sheets(file_sha1);
+
 CREATE TABLE IF NOT EXISTS connections (
   id INTEGER PRIMARY KEY,
   type TEXT NOT NULL,             -- imap | bank_folder

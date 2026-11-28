@@ -83,6 +83,7 @@ const ROUTES = {
   '': ['לוח בקרה', pageDashboard, '🏠'],
   'todo': ['מה צריך לעשות', pageTodo, '⏰'],
   'inbox': ['תיבת קליטה', pageInbox, '📥'],
+  'sheets': ['טבלאות אקסל', pageSheets, '📑'],
   'sales': ['הכנסות וחשבוניות', (el) => pageDocs(el, 'sale'), '🧾'],
   'expenses': ['הוצאות', (el) => pageDocs(el, 'purchase'), '🛒'],
   'bank': ['בנק ואשראי', pageBank, '🏦'],
@@ -1144,4 +1145,74 @@ async function pageRequests(el) {
   };
   $$('[data-done]', el).forEach(b => b.onclick = async () => { await put(`/api/requests/${b.dataset.done}`, { status: 'done' }); render(); });
   $('#rqs', el).onsubmit = async (ev) => { ev.preventDefault(); await put('/api/requests/settings', { to: ev.target.to.value }); toast('נשמר'); };
+}
+
+// ---------- ארכיון טבלאות ----------
+async function pageSheets(el) {
+  const q = new URLSearchParams(location.hash.split('?')[1] || '');
+  const search = q.get('q') || '', kind = q.get('k') || '';
+  const { kinds, list } = await api(`/api/sheets?q=${encodeURIComponent(search)}&kind=${kind}`);
+  el.innerHTML = `<h1>טבלאות אקסל</h1>
+    <div class="card" id="sdrop" style="border:2px dashed #94a3b8;text-align:center;padding:22px;cursor:pointer">
+      <b>גרור לכאן קובצי אקסל — כמה שרוצים, גם עשרות בבת אחת</b><br>
+      <span class="muted small">התאמות, צ'קים, רשימות ספקים, דפי בנק, טבלאות שכר… כל גיליון נשמר, התוכנה מזהה מה הוא, ומה שאפשר — מייבאים לנתונים בלחיצה.</span>
+      <input type="file" id="supf" multiple accept=".xlsx,.xlsm,.xls,.csv" style="display:none"></div>
+    <div class="row" style="margin:10px 0;gap:8px"><input id="sq" placeholder="חיפוש בכל הטבלאות (שם, סכום, מספר צ'ק…)" value="${e(search)}" style="flex:1">
+      <select id="sk"><option value="">כל הסוגים</option>${Object.entries(kinds).map(([k, l]) => `<option value="${k}" ${k === kind ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+    <div class="card">${list.length ? `<div class="table-wrap"><table><tr><th>קובץ</th><th>גיליון</th><th>סוג</th><th>חברה</th><th>שורות</th><th>תיאור</th><th>מצב</th><th></th></tr>
+      ${list.map(s => `<tr><td>${e(s.file_name)}</td><td>${e(s.sheet_name)}</td><td>${e(kinds[s.kind] || s.kind)}</td><td>${e(s.company_name || '—')}</td><td>${s.row_count}</td>
+        <td class="small">${e(s.summary || '')}</td><td>${s.status === 'imported' ? `<span class="pill ok">יובא: ${e(s.imported)}</span>` : '<span class="pill">בארכיון</span>'}</td>
+        <td><button class="small primary" data-open="${s.id}">פתח</button></td></tr>`).join('')}</table></div>` : '<div class="empty">אין עדיין טבלאות.</div>'}</div>`;
+  const send = async (files) => {
+    if (!files.length) return;
+    const fd = new FormData(); [...files].forEach(f => fd.append('files', f));
+    $('#sdrop', el).innerHTML = `<b>מעלה ${files.length} קבצים…</b>`;
+    try { const r = await api('/api/sheets/upload', { method: 'POST', body: fd }); toast(`נקלטו ${r.files} קבצים (${r.sheets} גיליונות)${r.dup ? ` · ${r.dup} כבר היו` : ''}${r.failed.length ? ` · ${r.failed.length} נכשלו` : ''}`, !!r.failed.length); }
+    catch (ex) { fail(ex); }
+    render();
+  };
+  const drop = $('#sdrop', el), upf = $('#supf', el);
+  drop.onclick = () => upf.click(); upf.onchange = () => send(upf.files);
+  drop.ondragover = (ev) => { ev.preventDefault(); drop.style.background = '#eff6ff'; };
+  drop.ondragleave = () => { drop.style.background = ''; };
+  drop.ondrop = (ev) => { ev.preventDefault(); send(ev.dataTransfer.files); };
+  const go = () => { location.hash = `#/sheets?q=${encodeURIComponent($('#sq', el).value)}&k=${$('#sk', el).value}`; };
+  $('#sq', el).onchange = go; $('#sk', el).onchange = go;
+  $$('[data-open]', el).forEach(b => b.onclick = () => sheetModal(Number(b.dataset.open), kinds));
+}
+
+async function sheetModal(id, kinds) {
+  const s = await api(`/api/sheets/${id}?limit=200`);
+  const banks = {};
+  const bankOpts = async (cid) => { if (!cid) return '<option value="">— בחר חברה קודם —</option>'; banks[cid] = banks[cid] || await api(`/api/c/${cid}/bank-accounts`); return banks[cid].map(b => `<option value="${b.id}">${b.kind === 'bank' ? 'בנק' : 'כרטיס'} ${e(b.name)} ${e(b.number || '')}</option>`).join('') || '<option value="">אין חשבונות בחברה</option>'; };
+  const preview = `<div class="table-wrap" style="max-height:45vh;overflow:auto"><table class="small"><tr>${s.headers.map(h => `<th>${e(h)}</th>`).join('')}</tr>
+    ${s.rows.slice(0, 200).map(r => `<tr>${s.headers.map((_, i) => `<td>${e(r[i] ?? '')}</td>`).join('')}</tr>`).join('')}</table></div>
+    ${s.row_count > 200 ? `<div class="muted small">מוצגות 200 מתוך ${s.row_count} שורות</div>` : ''}`;
+  modal(`${e(s.file_name)} · ${e(s.sheet_name)}`, `${s.summary ? `<div class="alert info small">${e(s.summary)}</div>` : ''}${preview}
+    <form id="shf" class="form c3" style="margin-top:12px">
+      <label class="f">חברה<select name="company_id"><option value="">—</option>${state.companies.map(c => `<option value="${c.id}" ${c.id == s.company_id ? 'selected' : ''}>${e(c.name)}</option>`).join('')}</select></label>
+      <label class="f">סוג הטבלה<select name="kind">${Object.entries(kinds).map(([k, l]) => `<option value="${k}" ${k === s.kind ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="f">לייבא בתור<select name="as"><option value="">— רק לשמור בארכיון —</option><option value="bank" ${s.kind === 'bank' ? 'selected' : ''}>תנועות בנק / אשראי</option>
+        <option value="cheques" ${s.kind === 'cheques' ? 'selected' : ''}>צ'קים</option><option value="contacts" ${s.kind === 'contacts' ? 'selected' : ''}>ספקים / לקוחות</option></select></label>
+      <label class="f imp-bank">לחשבון<select name="bank_account_id">${await bankOpts(s.company_id)}</select></label>
+      <label class="f imp-chq">כיוון<select name="direction"><option value="out">צ'קים שנתנו לספקים</option><option value="in">צ'קים מלקוחות / במשמרת</option></select></label>
+    </form>
+    <div class="actions"><button class="primary" id="shgo">שמור</button>${state.features && state.features.ai ? '<button id="shai">✨ תאר את הטבלה</button>' : ''}<button id="shdel" class="danger">מחק</button><button data-close>סגור</button></div>`, {
+    wide: true, onOpen: (m, close) => {
+      const f = $('#shf', m);
+      const sync = () => { $('.imp-bank', m).style.display = ['bank', 'cheques'].includes(f.as.value) ? '' : 'none'; $('.imp-chq', m).style.display = f.as.value === 'cheques' ? '' : 'none'; $('#shgo', m).textContent = f.as.value ? 'ייבא לנתונים' : 'שמור'; };
+      f.as.onchange = sync; sync();
+      f.company_id.onchange = async () => { f.bank_account_id.innerHTML = await bankOpts(f.company_id.value); };
+      $('#shgo', m).onclick = async () => {
+        const d = formData(f);
+        try {
+          await put(`/api/sheets/${id}`, { company_id: d.company_id ? Number(d.company_id) : null, kind: d.kind });
+          if (d.as) { const r = await post(`/api/sheets/${id}/import`, d); toast(`יובאו ${r.text}`); } else toast('נשמר');
+          close(); render();
+        } catch (ex) { fail(ex); }
+      };
+      if ($('#shai', m)) $('#shai', m).onclick = async () => { try { await post(`/api/sheets/${id}/describe`); close(); sheetModal(id, kinds); } catch (ex) { fail(ex); } };
+      $('#shdel', m).onclick = async () => { if (!confirmInline($('#shdel', m))) return; await del(`/api/sheets/${id}`); close(); render(); };
+    }
+  });
 }

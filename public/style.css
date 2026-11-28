@@ -139,7 +139,7 @@ details summary { cursor: pointer; color: var(--muted); }
 
 /* טלפון */
 @media (max-width: 760px) {
-  .layout { grid-template-columns: 1fr; }
+  .layout { grid-template-columns: 1fr; grid-template-rows: auto 1fr; align-items: start; }
   .side { position: static; height: auto; padding: 10px 0 0; }
   .side .logo { padding: 0 14px 8px; font-size: 18px; }
   .side nav { display: flex; overflow-x: auto; white-space: nowrap; padding-bottom: 6px; }

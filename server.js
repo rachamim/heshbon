@@ -19,6 +19,7 @@ const IN = require('./src/inbox');
 const MAIL = require('./src/mail');
 const FOLD = require('./src/folders');
 const CF = require('./src/cashflow');
+const SH = require('./src/sheets');
 
 function createApp(db) {
   const app = express();
@@ -282,6 +283,41 @@ function createApp(db) {
     return { id, sent: false, mailto: `mailto:${REQ_TO()}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}` };
   }));
   app.put('/api/requests/:id', h((req) => { db.prepare('UPDATE requests SET status = ?, answer = ? WHERE id = ?').run(req.body.status || 'sent', req.body.answer || null, req.params.id); return { ok: true }; }));
+
+  // ---------- ארכיון טבלאות (אקסל) ----------
+  app.get('/api/sheets', h((req) => ({ kinds: SH.KINDS, list: SH.list(db, { q: req.query.q, kind: req.query.kind, company_id: req.query.company_id ? Number(req.query.company_id) : null }) })));
+  app.post('/api/sheets/upload', upload.array('files', 300), h((req) => {
+    let files = 0, sheets = 0, dup = 0, failed = [];
+    for (const f of req.files || []) {
+      const name = Buffer.from(f.originalname, 'latin1').toString('utf8');
+      if (!/\.(xlsx|xlsm|xls|csv)$/i.test(name)) { failed.push(name + ': לא קובץ אקסל'); continue; }
+      try { const r = SH.addWorkbook(db, { buffer: f.buffer, name, company_id: req.body.company_id ? Number(req.body.company_id) : null }); if (r.dup) dup++; else { files++; sheets += r.added; } }
+      catch (e) { failed.push(name + ': ' + e.message); }
+    }
+    if (AI.enabled()) (async () => { for (const s of db.prepare(`SELECT id FROM sheets WHERE summary IS NULL ORDER BY id DESC LIMIT 60`).all()) { try { await SH.describe(db, AI, s.id); } catch { } } })();
+    return { files, sheets, dup, failed };
+  }));
+  app.get('/api/sheets/:id', h((req) => SH.get(db, Number(req.params.id), { limit: Number(req.query.limit || 300) })));
+  app.put('/api/sheets/:id', h((req) => { SH.update(db, Number(req.params.id), req.body); return { ok: true }; }));
+  app.delete('/api/sheets/:id', h((req) => { db.prepare('DELETE FROM sheets WHERE id = ?').run(req.params.id); return { ok: true }; }));
+  app.post('/api/sheets/:id/describe', h(async (req) => (await SH.describe(db, AI, Number(req.params.id))) || { error: 'קריאה אוטומטית לא מופעלת' }));
+  app.post('/api/sheets/:id/import', h((req) => {
+    const id = Number(req.params.id); const b = req.body; const companyId = Number(b.company_id);
+    if (!db.prepare('SELECT 1 FROM companies WHERE id = ?').get(companyId)) throw L.httpErr(400, 'בחר חברה');
+    let r, text;
+    if (b.as === 'bank') {
+      const ba = db.prepare('SELECT * FROM bank_accounts WHERE id = ? AND company_id = ?').get(b.bank_account_id, companyId);
+      if (!ba) throw L.httpErr(400, 'בחר חשבון בנק או כרטיס');
+      const parsed = B.parseStatement(SH.asXlsx(db, id), 'sheet.xlsx', ba.kind);
+      r = B.importStatement(db, ba.id, parsed, `sheet-${id}`); text = `${r.added} תנועות ל${ba.name}`;
+    } else if (b.as === 'cheques') {
+      r = CF.importCheques(db, companyId, SH.asXlsx(db, id), { direction: b.direction || 'out', bank_account_id: b.bank_account_id || null }); text = `${r.added} צ'קים`;
+    } else if (b.as === 'contacts') {
+      r = SH.importContacts(db, companyId, id); text = `${r.added} אנשי קשר`;
+    } else throw L.httpErr(400, 'סוג ייבוא לא מוכר');
+    SH.markImported(db, id, text, companyId);
+    return { ...r, text };
+  }));
 
   // ---------- חיבורים ----------
   const pubConn = (c) => { const cfg = JSON.parse(c.config || '{}'); if (cfg.pass) cfg.pass = '••••••••'; return { ...c, config: cfg, state: undefined }; };

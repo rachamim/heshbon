@@ -40,4 +40,17 @@ ${accList}`;
   return out;
 }
 
-module.exports = { enabled, extractInvoice, setKeyGetter };
+// שאלה כללית (טקסט בלבד)
+async function ask(prompt, maxTokens = 600) {
+  if (!enabled()) throw L.httpErr(400, 'קריאה אוטומטית לא מופעלת');
+  const r = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': keyGetter(), 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({ model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5', max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }] })
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw L.httpErr(502, `שגיאה: ${(j.error && j.error.message) || r.status}`);
+  return (j.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
+}
+
+module.exports = { enabled, extractInvoice, setKeyGetter, ask };

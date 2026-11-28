@@ -247,3 +247,23 @@ test("צ'קים ותזרים: התראה על צ'ק בלי כיסוי, ייבו�
   try { assert.strictEqual(CF.autoClear(db, cid), 1); } finally { Date.now = realNow; }
   assert.strictEqual(db.prepare(`SELECT status FROM cheques WHERE number = '5001'`).get().status, 'cleared');
 });
+
+test('ארכיון טבלאות: זיהוי סוג, כפילות, ייבוא ספקים וצ\'קים', () => {
+  const SH = require('../src/sheets'); const CF = require('../src/cashflow');
+  const { db, cid } = setup();
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['רשימת ספקים'], ['שם ספק', 'ח.פ', 'טלפון'], ['אלומיניום הצפון', '512345678', '04-1234567'], ['זכוכית בע"מ', '513333333', '']]), 'ספקים');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["מס' צ'ק", 'ספק', 'תאריך פירעון', 'סכום'], ['1001', 'אלומיניום הצפון', '10/12/2026', 5000]]), "צ'קים");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['תאריך', 'תיאור', 'סכום', 'התאמה'], ['01/11/2026', 'העברה', 100, 'V']]), 'התאמת בנק');
+  const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  assert.deepStrictEqual(SH.addWorkbook(db, { buffer: buf, name: 'טבלאות קובי.xlsx' }), { added: 3, dup: false });
+  assert.strictEqual(SH.addWorkbook(db, { buffer: buf, name: 'שוב.xlsx' }).dup, true);
+  const list = SH.list(db); const byName = Object.fromEntries(list.map(s => [s.sheet_name, s]));
+  assert.strictEqual(byName['ספקים'].kind, 'contacts');
+  assert.strictEqual(byName["צ'קים"].kind, 'cheques');
+  assert.strictEqual(byName['התאמת בנק'].kind, 'reconciliation');
+  assert.deepStrictEqual(SH.importContacts(db, cid, byName['ספקים'].id), { added: 2, skipped: 0 });
+  assert.strictEqual(db.prepare(`SELECT tax_id FROM contacts WHERE name = 'אלומיניום הצפון'`).get().tax_id, '512345678');
+  assert.deepStrictEqual(CF.importCheques(db, cid, SH.asXlsx(db, byName["צ'קים"].id), { direction: 'out' }), { added: 1, dup: 0 });
+  assert.strictEqual(SH.list(db, { q: '04-1234567' }).length, 1, 'חיפוש בתוך הטבלאות');
+});
