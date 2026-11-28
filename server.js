@@ -26,6 +26,17 @@ function createApp(db) {
   fs.mkdirSync(FILES, { recursive: true });
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 } });
 
+  // מצב ענן: התוכנה פתוחה לאינטרנט — הגנות נוספות
+  const CLOUD = !!process.env.HESHBON_CLOUD;
+  if (CLOUD) app.set('trust proxy', 1);
+  app.use((req, res, next) => {
+    res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'same-origin');
+    if (CLOUD) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+      if (req.headers['x-forwarded-proto'] === 'http') return res.redirect(301, 'https://' + req.headers.host + req.originalUrl);
+    }
+    next();
+  });
   app.use(express.json({ limit: '5mb' }));
 
   // ---------- כניסה בסיסמה ----------
@@ -37,14 +48,28 @@ function createApp(db) {
   const startSession = (res) => {
     const t = crypto.randomBytes(24).toString('hex');
     db.prepare('INSERT INTO sessions(token) VALUES (?)').run(t);
-    res.setHeader('Set-Cookie', `sid=${t}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${60 * 60 * 24 * 30}`);
+    res.setHeader('Set-Cookie', `sid=${t}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${60 * 60 * 24 * 30}${CLOUD ? '; Secure' : ''}`);
   };
 
-  app.get('/api/session', (req, res) => res.json({ authed: !!isAuthed(req), needsSetup: !getSetting('pw_hash') }));
+  app.get('/api/session', (req, res) => res.json({ authed: !!isAuthed(req), needsSetup: !getSetting('pw_hash'), cloud: CLOUD }));
+
+  // שחזור מסד נתונים מלא (העברה לענן / שחזור גיבוי) — רק עם מפתח סודי שמוגדר בשרת
+  app.post('/api/admin/restore', multer({ storage: multer.memoryStorage(), limits: { fileSize: 500 * 1024 * 1024 } }).single('file'), (req, res) => {
+    const tok = process.env.RESTORE_TOKEN;
+    if (!tok || req.headers['x-restore-token'] !== tok) return res.status(403).json({ error: 'אין הרשאה' });
+    if (!req.file || req.file.buffer.slice(0, 15).toString() !== 'SQLite format 3') return res.status(400).json({ error: 'זה לא קובץ גיבוי של התוכנה' });
+    const dbFile = process.env.DB_FILE || path.join(__dirname, 'data', 'heshbon.db');
+    fs.writeFileSync(dbFile + '.restore', req.file.buffer);
+    res.json({ ok: true, restarting: true });
+    setTimeout(() => process.exit(0), 300); // השרת עולה מחדש ומחליף את הקובץ לפני הפתיחה
+  });
   app.post('/api/setup', (req, res) => {
     if (getSetting('pw_hash')) return res.status(400).json({ error: 'כבר הוגדרה סיסמה' });
+    // בענן: רק מי שיש לו את קישור ההתקנה (עם המפתח) יכול לקבוע את הסיסמה הראשונה
+    if (CLOUD && process.env.SETUP_KEY && req.body.key !== process.env.SETUP_KEY) return res.status(403).json({ error: 'צריך את קישור ההתקנה שקיבלת' });
     const pw = String(req.body.password || '');
-    if (pw.length < 6) return res.status(400).json({ error: 'סיסמה של 6 תווים לפחות' });
+    const minLen = CLOUD ? 10 : 6;
+    if (pw.length < minLen) return res.status(400).json({ error: `סיסמה של ${minLen} תווים לפחות` });
     const salt = crypto.randomBytes(16).toString('hex');
     setSetting('pw_salt', salt); setSetting('pw_hash', hash(pw, salt));
     startSession(res); res.json({ ok: true });
@@ -305,7 +330,7 @@ function createApp(db) {
     setTimeout(tick, 15000); setInterval(tick, 10 * 60 * 1000);
     // תיקיית הקליטה נבדקת כל 2 דקות
     const ftick = () => { try { const r = FOLD.scan(db, FILES); if (r.documents) IN.extractPending(db, FILES, AI).catch(() => { }); } catch { } };
-    setTimeout(ftick, 5000); setInterval(ftick, 2 * 60 * 1000);
+    if (process.env.HESHBON_BASE) { setTimeout(ftick, 5000); setInterval(ftick, 2 * 60 * 1000); }
   };
 
   // ---------- עדכון אוטומטי ----------
@@ -470,6 +495,13 @@ function autoBackup(db) {
 }
 
 if (require.main === module) {
+  const dbFile = process.env.DB_FILE || path.join(__dirname, 'data', 'heshbon.db');
+  if (fs.existsSync(dbFile + '.restore')) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    for (const ext of ['', '-wal', '-shm']) if (fs.existsSync(dbFile + ext)) fs.renameSync(dbFile + ext, `${dbFile}.before-restore-${stamp}${ext}`);
+    fs.renameSync(dbFile + '.restore', dbFile);
+    console.log('שוחזר מסד נתונים מגיבוי');
+  }
   const db = DB.open();
   autoBackup(db); setInterval(() => autoBackup(db), 24 * 3600 * 1000);
   const port = Number(process.env.PORT || 3000);

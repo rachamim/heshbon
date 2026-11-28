@@ -136,3 +136,20 @@ span.ok, div.ok { color: var(--ok); font-weight: 600; }
 .card.stat .big { font-size: 22px; font-weight: 700; margin: 4px 0; }
 tr.neg-row td { background: #fff1f0; }
 details summary { cursor: pointer; color: var(--muted); }
+
+/* טלפון */
+@media (max-width: 760px) {
+  .layout { grid-template-columns: 1fr; }
+  .side { position: static; height: auto; padding: 10px 0 0; }
+  .side .logo { padding: 0 14px 8px; font-size: 18px; }
+  .side nav { display: flex; overflow-x: auto; white-space: nowrap; padding-bottom: 6px; }
+  .side nav a { padding: 8px 12px; font-size: 14px; flex: 0 0 auto; }
+  .side nav .sep { display: none; }
+  .main { padding: 12px !important; }
+  .modal { width: 96vw !important; max-width: 96vw !important; }
+  .modal .mbody > div[style*="grid-template-columns:1fr 1fr"] { grid-template-columns: 1fr !important; }
+  .form.c3, .form { grid-template-columns: 1fr !important; }
+  .table-wrap, table { font-size: 13px; }
+  .table-wrap { overflow-x: auto; }
+  h1 { font-size: 20px; }
+}

@@ -129,13 +129,13 @@ function renderLogin(app) {
   app.innerHTML = `<div class="login"><div class="card">
     <h1>חשבון · הנהלת חשבונות</h1>
     <p class="muted">${setup ? 'כניסה ראשונה: בחר סיסמה לתוכנה. רק מי שיודע אותה יוכל להיכנס.' : 'הכנס סיסמה'}</p>
-    <form id="lf" class="grid"><input type="password" name="password" placeholder="סיסמה" autofocus required minlength="${setup ? 6 : 1}">
+    <form id="lf" class="grid"><input type="password" name="password" placeholder="סיסמה" autofocus required minlength="${setup ? (state.cloud ? 10 : 6) : 1}">
     ${setup ? '<input type="password" name="password2" placeholder="שוב את הסיסמה" required>' : ''}
     <button class="primary big">${setup ? 'קבע סיסמה והיכנס' : 'כניסה'}</button></form></div></div>`;
   $('#lf').onsubmit = async (ev) => {
     ev.preventDefault(); const d = formData(ev.target);
     try {
-      if (setup) { if (d.password !== d.password2) return toast('הסיסמאות לא זהות', true); await post('/api/setup', { password: d.password }); }
+      if (setup) { if (d.password !== d.password2) return toast('הסיסמאות לא זהות', true); await post('/api/setup', { password: d.password, key: new URLSearchParams(location.search).get('key') || '' }); }
       else await post('/api/login', { password: d.password });
       await boot();
     } catch (ex) { fail(ex); }
@@ -144,7 +144,7 @@ function renderLogin(app) {
 
 async function boot() {
   const s = await api('/api/session');
-  state.authed = s.authed; state.needsSetup = s.needsSetup;
+  state.authed = s.authed; state.needsSetup = s.needsSetup; state.cloud = s.cloud;
   if (state.authed) {
     await loadCompanies(); await loadAccounts();
     try { state.features = await api('/api/features'); } catch { state.features = {}; }
