@@ -484,3 +484,41 @@ test('מכירות: מועד לפי תנאים, הצעה ← חשבונית, ח�
   assert.equal(f.count, 1); assert.deepEqual(f.missing, ['ספק חומרים']);
   assert.ok(db.prepare('SELECT pay_scheduled FROM documents WHERE id = ?').get(pid).pay_scheduled);
 });
+
+test('עמותה (מלכ"ר): קבלה כהכנסה ישירה, בלי חשבוניות ובלי מע"מ, מס שכר, דוח לפי סניף', () => {
+  const NP = require('../src/nonprofit'); const T2 = require('../src/tax');
+  const db = DB.open(':memory:');
+  const cid = L.createCompany(db, { name: 'הארגון לקידום ספורט העידוד', vat_id: '580764132', entity_type: 'nonprofit', start_date: '2026-01-01' });
+  assert.ok(NP.isNonprofit(db, cid));
+  const dues = L.accountByCode(db, cid, '4200');
+  assert.ok(dues && L.accountByCode(db, cid, '6050').role === 'payroll_tax');
+  // חשבונית מס חסומה
+  assert.throws(() => D.createDocument(db, cid, { kind: 'sale_invoice', date: '2026-03-01', contact_name: 'הורה', net: 100 }), /קבלות/);
+  // קבלה על דמי חבר = הכנסה, בלי מע"מ
+  const r = D.createDocument(db, cid, { kind: 'sale_receipt', date: '2026-03-01', contact_name: 'הורה של דנה', total: 350, account_id: dues.id, payment_method: 'transfer', project: 'סניף חיפה' });
+  const doc = db.prepare('SELECT * FROM documents WHERE id = ?').get(r.id);
+  assert.equal(doc.vat, 0); assert.equal(doc.total, 35000); assert.equal(doc.project, 'סניף חיפה');
+  assert.equal(L.balanceOf(db, dues.id), -35000);
+  // הוצאה: מע"מ לא מקוזז — הכל הוצאה
+  const hall = L.accountByCode(db, cid, '7300');
+  D.createDocument(db, cid, { kind: 'purchase_invoice', date: '2026-03-05', contact_name: 'אולם ספורט', total: 1180, account_id: hall.id, vat_deductible_pct: 100, project: 'סניף חיפה' });
+  assert.equal(L.balanceOf(db, hall.id), 118000);
+  assert.equal(L.balanceOf(db, L.accountByRole(db, cid, 'vat_in').id), 0);
+  // דוח לפי סניף
+  const bp = NP.byProject(db, cid, 2026);
+  assert.equal(bp[0].project, 'סניף חיפה'); assert.equal(bp[0].income, 35000); assert.equal(bp[0].expenses, 118000);
+  // שכר: מס שכר 7.5%
+  db.prepare(`INSERT INTO employees(company_id, name, base_salary, credit_points) VALUES (?, 'מאמנת', 600000, 2.25)`).run(cid);
+  P.prepareRun(db, cid, '2026-03', {}); P.postRun(db, cid, '2026-03');
+  assert.equal(L.balanceOf(db, L.accountByRole(db, cid, 'payroll_tax').id), 45000);
+  const f = db.prepare(`SELECT * FROM filings WHERE company_id = ? AND kind = 'payroll_tax'`).get(cid);
+  assert.equal(f.amount, 45000);
+  // בלוח המועדים: אין מע"מ ומקדמות, יש מס שכר
+  const dl = T2.deadlines(db, { today: '2026-05-01', monthsBack: 3 }).filter(x => x.company_id === cid);
+  assert.ok(!dl.some(x => x.kind === 'vat' || x.kind === 'advance'));
+  assert.ok(dl.some(x => x.kind === 'payroll_tax'));
+  // חברה רגילה לא הושפעה
+  const co = L.createCompany(db, { name: 'חברה', start_date: '2026-01-01' });
+  assert.ok(!NP.isNonprofit(db, co));
+  assert.ok(D.createDocument(db, co, { kind: 'sale_invoice', date: '2026-03-01', contact_name: 'לקוח', net: 100 }).id);
+});

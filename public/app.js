@@ -51,6 +51,9 @@ const formData = (form) => Object.fromEntries(new FormData(form).entries());
 // ---------- מצב ----------
 const state = { authed: false, needsSetup: false, companies: [], cid: Number(localStorage.getItem('cid')) || null, accounts: [], route: '' };
 const company = () => state.companies.find(c => c.id === state.cid);
+const isNP = () => (company() || {}).entity_type === 'nonprofit';
+// בעמותה (מלכ"ר): שמות אחרים למסכים, ובלי מסך מע"מ
+const NP_LABELS = { sales: 'הכנסות וקבלות', proposals: 'דרישות תשלום', recurring: 'חיובים חוזרים', contacts: 'חברים, תורמים וספקים', related: 'צדדים קשורים' };
 const C = (path) => `/api/c/${state.cid}${path}`;
 
 async function loadCompanies() {
@@ -120,8 +123,8 @@ async function render() {
       <div class="logo"><img class="mark" src="/kolmus-mark.png" alt=""><span>קולמוס חשבונות<small>הנהלת חשבונות פנימית${state.features && state.features.version ? ' · גרסה ' + e(state.features.version) : ''}</small></span></div>
       <select id="company-select">${state.companies.map(c => `<option value="${c.id}" ${c.id === state.cid ? 'selected' : ''}>${e(c.name)}${c.active ? '' : ' (לא פעילה)'}</option>`).join('')}
         ${state.user?.role === 'admin' ? '<option value="new">+ חברה חדשה…</option>' : ''}</select>
-      <nav>${Object.entries(ROUTES).map(([k, [t, , ic]]) => (k === 'reports' ? '<div class="sep"></div>' : '') +
-        `<a href="#/${k}" class="${k === route ? 'active' : ''}"><span>${ic}</span>${t}${k === 'todo' && overdue ? `<span class="badge">${overdue}</span>` : ''}${k === 'inbox' && state._inbox ? `<span class="badge">${state._inbox}</span>` : ''}</a>`).join('')}
+      <nav>${Object.entries(ROUTES).filter(([k]) => !(isNP() && k === 'vat')).map(([k, [t0, , ic]]) => { const t = (isNP() && NP_LABELS[k]) || t0; return (k === 'reports' ? '<div class="sep"></div>' : '') +
+        `<a href="#/${k}" class="${k === route ? 'active' : ''}"><span>${ic}</span>${t}${k === 'todo' && overdue ? `<span class="badge">${overdue}</span>` : ''}${k === 'inbox' && state._inbox ? `<span class="badge">${state._inbox}</span>` : ''}</a>`; }).join('')}
         <div class="sep"></div><a id="logout">↩ יציאה${state.user ? ` <span class="muted small">(${e(state.user.name)})</span>` : ''}</a></nav>
     </aside>
     <main class="main"><div class="helpbar no-print"><input id="helpq" type="search" autocomplete="off" placeholder="🔎 מה רוצים לעשות? למשל: לחבר מייל, להעלות תנועות בנק, עובד חדש"><div id="helpres" class="helpres" hidden></div></div><div id="upd"></div><div id="page"><div class="muted">טוען…</div></div></main></div>`;
@@ -194,7 +197,8 @@ function showUpdateBanner() {
 function companyForm(c = {}) {
   return `<form class="form" id="cf">
     <label class="f">שם החברה<input name="name" required value="${e(c.name)}"></label>
-    <label class="f">ח.פ / עוסק מורשה<input name="vat_id" value="${e(c.vat_id)}"></label>
+    <label class="f">ח.פ / עוסק מורשה / מספר עמותה<input name="vat_id" value="${e(c.vat_id)}"></label>
+    <label class="f">סוג הגוף<select name="entity_type"><option value="company">חברה / עוסק</option><option value="nonprofit" ${c.entity_type === 'nonprofit' ? 'selected' : ''}>עמותה / איגוד (מלכ"ר)</option></select></label>
     <label class="f">תיק ניכויים<input name="deductions_file" value="${e(c.deductions_file)}"></label>
     <label class="f">תדירות דיווח מע"מ<select name="vat_period"><option value="bimonthly" ${c.vat_period !== 'monthly' ? 'selected' : ''}>דו-חודשי</option><option value="monthly" ${c.vat_period === 'monthly' ? 'selected' : ''}>חודשי</option></select></label>
     <label class="f">שיעור מקדמות מס הכנסה (%)<input name="advance_rate" type="number" step="0.01" value="${e(c.advance_rate ?? 0)}"></label>
@@ -204,6 +208,7 @@ function companyForm(c = {}) {
     <label class="f">אימייל<input name="email" value="${e(c.email)}"></label>
     ${c.id ? `<label class="chk"><input type="checkbox" name="active" ${c.active ? 'checked' : ''}> חברה פעילה</label>` : ''}
     <label class="f full">הערות<textarea name="notes" rows="2">${e(c.notes)}</textarea></label>
+    <p class="full hint">עמותה / איגוד (מלכ"ר): מפיקים קבלות ולא חשבוניות מס, אין מע"מ ואין מקדמות, מע"מ על הוצאות לא מקוזז, ובשכר מחושב מס שכר 7.5%. נפתחים סעיפי הכנסה של עמותת ספורט (דמי חבר, רישום, קורסים, תחרויות, תמיכות, תרומות).</p>
   </form>`;
 }
 function newCompanyModal() {
@@ -229,7 +234,7 @@ async function pageDashboard(el) {
       <div class="grid c3">
         <div class="stat">הכנסות מתחילת השנה<b>${money(c.income)}</b></div>
         <div class="stat">רווח מתחילת השנה<b class="${c.profit < 0 ? 'neg' : ''}">${money(c.profit)}</b></div>
-        <div class="stat">מע"מ צפוי ${e(c.vatPeriod)}<b>${money(c.vatEstimate)}</b></div>
+        ${c.entity_type === 'nonprofit' ? '<div class="stat">מעמד<b style="font-size:15px">עמותה (מלכ"ר) · ללא מע"מ</b></div>' : `<div class="stat">מע"מ צפוי ${e(c.vatPeriod)}<b>${money(c.vatEstimate)}</b></div>`}
         <div class="stat">לקוחות חייבים<b>${money(c.receivable)}</b></div>
         <div class="stat">חוב לספקים<b>${money(c.payable)}</b></div>
         <div class="stat">עובדים פעילים<b>${c.employees}</b></div>
@@ -237,7 +242,7 @@ async function pageDashboard(el) {
       <div style="margin-top:12px">${c.banks.map(b => `<div class="bank-chip"><span>${b.kind === 'bank' ? '🏦' : '💳'} ${e(b.name)}</span>${money(b.kind === 'bank' ? b.balance : -b.balance)}</div>`).join('') || '<span class="muted small">אין חשבונות בנק. <a data-go="' + c.id + '" data-r="bank">הוסף</a></span>'}</div>
       ${c.pendingBank ? `<div class="alert warn" style="margin:10px 0 0">${c.pendingBank} תנועות בנק/אשראי מחכות לשיוך. <a data-go="${c.id}" data-r="bank">לשיוך ←</a></div>` : ''}
       ${c.car && c.car.atRisk ? `<div class="alert bad" style="margin:10px 0 0">הוצאות רכב של ${money(c.car.vehicleExp)} בשנת ${c.car.year}, ובתלושים אין שווי רכב. בלי שווי רשום, רשות המסים עלולה לראות בהן הוצאה עודפת ולדרוש מקדמה של 45% (עד כ-${money(c.car.advanceRisk)}). כדאי לשייך כל רכב לעובד ולמלא "שווי רכב חודשי" בכרטיס העובד. <a data-go="${c.id}" data-r="payroll">לעובדים ←</a></div>` : ''}
-      ${!c.advance_rate && c.profit > 0 ? `<div class="alert bad" style="margin:10px 0 0">החברה ברווח אבל שיעור המקדמות הוא 0%. מצטבר חוב מס. <a data-go="${c.id}" data-r="settings">עדכן שיעור</a></div>` : ''}
+      ${c.entity_type !== 'nonprofit' && !c.advance_rate && c.profit > 0 ? `<div class="alert bad" style="margin:10px 0 0">החברה ברווח אבל שיעור המקדמות הוא 0%. מצטבר חוב מס. <a data-go="${c.id}" data-r="settings">עדכן שיעור</a></div>` : ''}
     </div>`).join('')}</div>`;
   $$('[data-go]', el).forEach(a => a.onclick = async () => { state.cid = Number(a.dataset.go); localStorage.setItem('cid', state.cid); await loadAccounts(); location.hash = '#/' + a.dataset.r; render(); });
   bindDeadlineButtons(el);
@@ -293,15 +298,15 @@ async function pageDocs(el, side) {
   const q = qp('q') || '';
   const [docs, open] = await Promise.all([api(C(`/documents?side=${side}&q=${encodeURIComponent(q)}`)), api(C(`/reports/open?side=${side}`))]);
   const sale = side === 'sale';
-  el.innerHTML = `<div class="row between"><h1>${sale ? 'הכנסות וחשבוניות' : 'הוצאות'} · ${e(company().name)}</h1>
-    <div class="row">${sale ? `<button class="primary" data-new="sale_invoice">+ חשבונית מס</button><button data-new="sale_invoice_receipt">+ חשבונית מס קבלה</button><button data-new="sale_receipt">+ קבלה</button><button data-new="sale_credit">+ זיכוי</button>`
+  el.innerHTML = `<div class="row between"><h1>${sale ? (isNP() ? 'הכנסות וקבלות' : 'הכנסות וחשבוניות') : 'הוצאות'} · ${e(company().name)}</h1>
+    <div class="row">${sale ? (isNP() ? `<button class="primary big" data-new="sale_receipt">+ קבלה</button>` : `<button class="primary" data-new="sale_invoice">+ חשבונית מס</button><button data-new="sale_invoice_receipt">+ חשבונית מס קבלה</button><button data-new="sale_receipt">+ קבלה</button><button data-new="sale_credit">+ זיכוי</button>`)
       : `<button class="primary big" data-new="purchase_invoice">+ קליטת חשבונית ספק</button><button data-new="purchase_credit">+ זיכוי מספק</button>`}</div></div>
-    <div class="row" style="margin:-4px 0 12px">${sale ? `<a class="btn small" href="#/proposals">📝 הצעות מחיר ודרישות תשלום</a><a class="btn small" href="#/recurring">🔁 חשבוניות חוזרות</a><button class="small" id="salesset">⚙ גבייה, תזכורות ורו"ח</button>`
+    <div class="row" style="margin:-4px 0 12px">${sale ? `<a class="btn small" href="#/proposals">📝 ${isNP() ? 'דרישות תשלום' : 'הצעות מחיר ודרישות תשלום'}</a><a class="btn small" href="#/recurring">🔁 ${isNP() ? 'חיובים חוזרים' : 'חשבוניות חוזרות'}</a><button class="small" id="salesset">⚙ גבייה, תזכורות ורו"ח</button>`
       : `<a class="btn small" href="#/payables">💸 תשלומים לספקים</a>`}</div>
     ${open.length ? `<div class="card"><h2>${sale ? 'לקוחות עם יתרה פתוחה' : 'ספקים שעוד לא שולמו'}</h2><div class="row">${open.slice(0, 8).map(o => `<span class="pill ${sale ? 'warn' : 'info'}">${e(o.contact_name || '—')}: ${money(o.open)}</span>`).join('')}</div></div>` : ''}
     <div class="card"><div class="row" style="margin-bottom:10px"><input id="q" placeholder="חיפוש לפי שם, מספר או תיאור" value="${e(q)}" style="width:300px"><button id="qs">חפש</button></div>
-    ${docs.length ? `<div class="table-wrap"><table><tr><th>תאריך</th><th>סוג</th><th>מספר</th><th>${sale ? 'לקוח' : 'ספק'}</th><th>תיאור</th><th>לפני מע"מ</th><th>מע"מ</th><th>סה"כ</th><th>מצב</th></tr>
-      ${docs.map(d => `<tr class="click" data-id="${d.id}"><td>${fmtDate(d.date)}</td><td>${e(d.kind_label)}</td><td>${e(d.number || '')}</td><td>${e(d.contact_name || '')}</td><td class="small">${e(d.description || '')}</td>
+    ${docs.length ? `<div class="table-wrap"><table><tr><th>תאריך</th><th>סוג</th><th>מספר</th><th>${sale ? (isNP() ? 'משלם' : 'לקוח') : 'ספק'}</th><th>תיאור</th><th>לפני מע"מ</th><th>מע"מ</th><th>סה"כ</th><th>מצב</th></tr>
+      ${docs.map(d => `<tr class="click" data-id="${d.id}"><td>${fmtDate(d.date)}</td><td>${e(d.kind_label)}</td><td>${e(d.number || '')}</td><td>${e(d.contact_name || '')}</td><td class="small">${e(d.description || '')}${d.project ? ` <span class="pill">${e(d.project)}</span>` : ''}</td>
         <td>${money(d.net)}</td><td>${money(d.vat)}</td><td>${money(d.total)}</td>
         <td>${d.status === 'paid' ? '<span class="pill ok">שולם</span>' : ['sale_invoice', 'purchase_invoice'].includes(d.kind) ? (d.due_date && d.due_date < today() ? `<span class="pill bad">באיחור מ-${fmtDate(d.due_date)}</span>` : `<span class="pill warn">פתוח${d.due_date ? ' עד ' + fmtDate(d.due_date) : ''} ${d.paid_amount ? '(שולם חלקית)' : ''}</span>`) : ''}${d.sent_at ? ' <span title="נשלח ללקוח">📤</span>' : ''}
         ${d.kind.startsWith('sale_invoice') && d.net > 500000 && !d.allocation_number ? '<span class="pill bad">חסר מספר הקצאה?</span>' : ''}${d.file_name ? ' 📎' : ''}</td></tr>`).join('')}</table></div>`
@@ -313,6 +318,13 @@ async function pageDocs(el, side) {
   $('#qs').onclick = go; $('#q').onkeydown = (ev) => { if (ev.key === 'Enter') go(); };
 }
 
+// סניף / קבוצה (עמותה) — שדה עם השלמה מהסניפים שכבר נרשמו
+async function projectField() {
+  if (!isNP()) return '';
+  const list = await api(C('/projects')).catch(() => []);
+  return `<label class="f">סניף / קבוצה<input name="project" list="projects" autocomplete="off" placeholder="למשל: סניף חיפה, נבחרת נוער"><datalist id="projects">${list.map(p => `<option value="${e(p)}">`).join('')}</datalist></label>`;
+}
+const NP_INCOME_CODES = ['4200', '4210', '4220', '4230', '4300', '4310', '4400', '4000', '4900'];
 async function contactsDatalist(kind) {
   const list = await api(C('/contacts'));
   return `<datalist id="contacts">${list.filter(c => kind === 'any' || c.kind === kind || c.kind === 'both').map(c => `<option value="${e(c.name)}">`).join('')}</datalist>`;
@@ -321,14 +333,16 @@ async function contactsDatalist(kind) {
 async function saleDocModal(kind) {
   const [{ next }, dl, banks, openInv] = await Promise.all([api(C(`/documents/next-number/${kind}`)), contactsDatalist('customer'), api(C('/bank-accounts')), kind === 'sale_receipt' ? api(C('/documents?kind=sale_invoice&status=open')) : []]);
   const isReceipt = kind === 'sale_receipt', hasPayment = kind === 'sale_invoice_receipt' || isReceipt;
+  const np = isNP(); const pf = await projectField();
   modal(`${KIND_LABEL[kind]} מספר ${next}`, `<form id="df">${dl}
     <div class="form c3">
-      <label class="f">לקוח<input name="contact_name" list="contacts" required autocomplete="off"></label>
-      <label class="f">ח.פ / ע.מ של הלקוח<input name="contact_tax_id"></label>
+      <label class="f">${np ? 'שם המשלם (הורה / ספורטאי / גוף)' : 'לקוח'}<input name="contact_name" list="contacts" required autocomplete="off"></label>
+      <label class="f">${np ? 'ת.ז / ח.פ (לא חובה)' : 'ח.פ / ע.מ של הלקוח'}<input name="contact_tax_id"></label>
       <label class="f">תאריך<input type="date" name="date" value="${today()}" required></label>
     </div>
-    ${isReceipt ? `<div class="form" style="margin-top:12px"><label class="f">סכום שהתקבל (₪)<input name="total" type="number" step="0.01" required></label>
-      <label class="f">על חשבון חשבונית<select name="invoice_id"><option value="">—</option>${openInv.map(d => `<option value="${d.id}">${e(d.number)} · ${e(d.contact_name)} · ${money(d.total - d.paid_amount, { plain: true })}</option>`).join('')}</select></label></div>`
+    ${isReceipt ? `<div class="form c3" style="margin-top:12px"><label class="f">סכום שהתקבל (₪)<input name="total" type="number" step="0.01" required></label>
+      ${np ? `<label class="f">סוג ההכנסה<select name="account_id" required>${accountOptions(state.accounts.find(a => a.code === '4200')?.id, a => a.type === 'income' && NP_INCOME_CODES.includes(a.code))}</select></label>${pf}` : ''}
+      ${openInv.length ? `<label class="f">על חשבון חשבונית<select name="invoice_id"><option value="">—</option>${openInv.map(d => `<option value="${d.id}">${e(d.number)} · ${e(d.contact_name)} · ${money(d.total - d.paid_amount, { plain: true })}</option>`).join('')}</select></label>` : ''}</div>`
       : `<table class="lines" style="margin-top:14px"><tr><th style="width:55%">פירוט</th><th>כמות</th><th>מחיר ליחידה (לפני מע"מ)</th><th>סה"כ</th><th></th></tr><tbody id="lines"></tbody></table>
       <button type="button" class="small" id="addl" style="margin-top:6px">+ שורה</button>`}
     <div class="form c3" style="margin-top:14px">
@@ -371,8 +385,8 @@ async function saleDocModal(kind) {
 
 const VAT_DED = [[100, 'מלא (100%)'], [66.67, 'רכב פרטי / טלפון (2/3)'], [25, 'רבע (25%)'], [0, 'ללא קיזוז (כיבוד, מתנות, חו"ל)']];
 async function purchaseDocModal(kind) {
-  const dl = await contactsDatalist('supplier');
-  const commonCodes = ['5000', '5100', '5200', '7000', '7010', '7020', '7030', '7040', '7050', '7060', '7070', '7080', '7090', '7100', '7110', '7120', '7190', '8000', '1500', '9000'];
+  const dl = await contactsDatalist('supplier'); const np = isNP(); const pf = await projectField();
+  const commonCodes = ['7300', '7310', '7320', '7330', '7340', '7350', '5000', '5100', '5200', '7000', '7010', '7020', '7030', '7040', '7050', '7060', '7070', '7080', '7090', '7100', '7110', '7120', '7190', '8000', '1500', '9000'];
   modal(KIND_LABEL[kind], `<form id="pf" class="form c3">${dl}
       <label class="f">ספק<input name="contact_name" list="contacts" required autocomplete="off"></label>
       <label class="f">ח.פ / ע.מ של הספק<input name="contact_tax_id"></label>
@@ -381,8 +395,8 @@ async function purchaseDocModal(kind) {
       <label class="f">סכום כולל מע"מ (₪)<input name="total" type="number" step="0.01" required></label>
       <label class="f">מתוכו מע"מ (ריק = 18% אוטומטי)<input name="vat" type="number" step="0.01"></label>
       <label class="f full">סוג ההוצאה<select name="account_id" required>${accountOptions(null, a => ['cogs', 'expense', 'finance', 'other'].includes(a.type) || commonCodes.includes(a.code) || a.role === 'fixed_assets')}</select></label>
-      <label class="f">כמה מהמע"מ מקזזים<select name="vat_deductible_pct">${VAT_DED.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
-      <label class="chk"><input type="checkbox" name="is_asset" value="1"> ציוד / רכוש קבוע (תשומות ציוד)</label>
+      ${np ? `<input type="hidden" name="vat_deductible_pct" value="0">${pf}<div class="hint">עמותה לא מקזזת מע"מ — כל הסכום נרשם כהוצאה.</div>` : `<label class="f">כמה מהמע"מ מקזזים<select name="vat_deductible_pct">${VAT_DED.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
+      <label class="chk"><input type="checkbox" name="is_asset" value="1"> ציוד / רכוש קבוע (תשומות ציוד)</label>`}
       <label class="f">מספר הקצאה (אם מעל 5,000 ₪)<input name="allocation_number"></label>
       <label class="f full">תיאור<input name="description" placeholder="למשל: חומרי אלומיניום לפרויקט נתב&quot;ג"></label>
       <label class="f full">צילום / PDF של החשבונית<input type="file" name="file" accept=".pdf,image/*"></label>
@@ -558,7 +572,7 @@ async function pageVat(el) {
         <div class="cell"><div class="l">שיעור המקדמות</div><div class="v">${pct(a.rate)}</div></div>
         <div class="cell main"><div class="l">מקדמה לתשלום</div><div class="v">${money(a.amount, { plain: true })} ₪</div></div></div>
       <div class="row" style="margin-top:12px">${!a.filing || !a.filing.entry_id ? `<button class="primary" id="closea">✓ דיווחתי — רשום מקדמה</button>` : `<button id="reopena">פתח מחדש</button>${a.filing.status !== 'paid' ? '<button id="paida">סמן ששולם</button>' : ''}`}</div></div>
-    <div class="card"><h2>היסטוריית דיווחים</h2>${filings.length ? `<table><tr><th>סוג</th><th>תקופה</th><th>סכום</th><th>מצב</th><th>אישור</th><th>עד</th></tr>${filings.map(f => `<tr><td>${{ vat: 'מע"מ', advance: 'מקדמות', withholding: 'ניכויים 102', annual: 'שנתי' }[f.kind] || e(f.kind)}</td><td>${e(f.period)}</td><td>${money(f.amount)}</td><td>${st(f)}</td><td>${e(f.confirmation || '')}</td><td>${fmtDate(f.due_date)}</td></tr>`).join('')}</table>` : '<div class="empty">אין עדיין</div>'}</div>`;
+    <div class="card"><h2>היסטוריית דיווחים</h2>${filings.length ? `<table><tr><th>סוג</th><th>תקופה</th><th>סכום</th><th>מצב</th><th>אישור</th><th>עד</th></tr>${filings.map(f => `<tr><td>${{ vat: 'מע"מ', advance: 'מקדמות', withholding: 'ניכויים 102', payroll_tax: 'מס שכר', annual: 'שנתי' }[f.kind] || e(f.kind)}</td><td>${e(f.period)}</td><td>${money(f.amount)}</td><td>${st(f)}</td><td>${e(f.confirmation || '')}</td><td>${fmtDate(f.due_date)}</td></tr>`).join('')}</table>` : '<div class="empty">אין עדיין</div>'}</div>`;
   $('#per').onchange = (ev) => { location.hash = `#/vat?p=${ev.target.value}`; };
   const close = async (kind) => { const c = prompt('מספר אישור ההגשה מרשות המסים (לא חובה):', ''); if (c === null) return; try { await post(C(`/${kind}/${def}/close`), { confirmation: c }); toast('נרשם'); render(); } catch (ex) { fail(ex); } };
   const reopen = async (kind) => { if (!confirm('לפתוח מחדש? רישום הסגירה יבוטל.')) return; await post(C('/filings/reopen'), { kind, period: v.period.key }); render(); };
@@ -692,7 +706,7 @@ async function pageReports(el) {
   const tab = qp('t') || 'pl';
   const y = today().slice(0, 4);
   const from = qp('from') || `${y}-01-01`, to = qp('to') || today();
-  const tabs = [['pl', 'רווח והפסד'], ['trial', 'מאזן בוחן'], ['ledger', 'כרטסת חשבון'], ['open', 'לקוחות וספקים פתוחים'], ['cpa', 'ייצוא לרואה החשבון']];
+  const tabs = [['pl', isNP() ? 'הכנסות והוצאות' : 'רווח והפסד'], ...(isNP() ? [['project', 'לפי סניף / קבוצה']] : []), ['trial', 'מאזן בוחן'], ['ledger', 'כרטסת חשבון'], ['open', 'לקוחות וספקים פתוחים'], ['cpa', 'ייצוא לרואה החשבון']];
   el.innerHTML = `<h1>דוחות · ${e(company().name)}</h1><div class="tabs">${tabs.map(([k, l]) => `<a class="${tab === k ? 'active' : ''}" href="#/reports?t=${k}&from=${from}&to=${to}">${l}</a>`).join('')}</div>
     <div class="row no-print" style="margin-bottom:12px">${tab !== 'open' ? `<label class="small muted">מתאריך</label><input type="date" id="from" value="${from}"><label class="small muted">עד</label><input type="date" id="to" value="${to}">` : ''}
     ${tab === 'ledger' ? `<select id="acc" style="min-width:280px">${accountOptions(qp('a'))}</select>` : ''}<button id="go">הצג</button><span class="spacer"></span><button id="csv">⬇ אקסל (CSV)</button><button onclick="window.print()">🖨 הדפסה</button></div><div id="rep"></div>`;
@@ -704,8 +718,13 @@ async function pageReports(el) {
     const order = ['income', 'cogs', 'expense', 'finance', 'other'];
     const groups = p.groups.sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type));
     rep.innerHTML = `<div class="card"><table>${groups.map(g => `<tr class="group"><td>${e(g.name)}</td><td>${money(g.total)}</td></tr>${g.accounts.map(a => `<tr class="click" data-a="${a.id}"><td style="padding-inline-start:28px">${e(a.code)} · ${e(a.name)}</td><td>${money(a.amount)}</td></tr>`).join('')}`).join('')}
-      <tr class="total"><td>הכנסות</td><td>${money(p.income)}</td></tr><tr class="total"><td>רווח גולמי</td><td>${money(p.gross)}</td></tr><tr class="total"><td>רווח תפעולי</td><td>${money(p.operating)}</td></tr><tr class="total"><td>רווח (הפסד) לפני מס</td><td>${money(p.profit)}</td></tr></table></div>`;
+      <tr class="total"><td>הכנסות</td><td>${money(p.income)}</td></tr>${isNP() ? `<tr class="total"><td>עודף (גירעון) לתקופה</td><td>${money(p.profit)}</td></tr>` : `<tr class="total"><td>רווח גולמי</td><td>${money(p.gross)}</td></tr><tr class="total"><td>רווח תפעולי</td><td>${money(p.operating)}</td></tr><tr class="total"><td>רווח (הפסד) לפני מס</td><td>${money(p.profit)}</td></tr>`}</table></div>`;
     csv = [['קבוצה', 'חשבון', 'סכום'], ...groups.flatMap(g => g.accounts.map(a => [g.name, `${a.code} ${a.name}`, a.amount / 100])), ['', 'רווח לפני מס', p.profit / 100]];
+  } else if (tab === 'project') {
+    const yr = from.slice(0, 4); const rows = await api(C(`/reports/by-project?year=${yr}`));
+    rep.innerHTML = `<div class="card"><h2>הכנסות והוצאות לפי סניף / קבוצה · ${yr}</h2><p class="small muted">לפי המסמכים (קבלות וחשבוניות ספקים) שסומנו בסניף. שכר לא משויך לסניף.</p>
+      ${rows.length ? `<table><tr><th>סניף / קבוצה</th><th>הכנסות</th><th>הוצאות</th><th>יתרה</th></tr>${rows.map(r => `<tr><td>${e(r.project)}</td><td>${money(r.income)}</td><td>${money(r.expenses)}</td><td class="${r.balance < 0 ? 'neg' : ''}">${money(r.balance)}</td></tr>`).join('')}</table>` : '<div class="empty">אין עדיין מסמכים בשנה הזו.</div>'}</div>`;
+    csv = [['סניף', 'הכנסות', 'הוצאות', 'יתרה'], ...rows.map(r => [r.project, r.income / 100, r.expenses / 100, r.balance / 100])];
   } else if (tab === 'trial') {
     const rows = await api(C(`/reports/trial?from=${from}&to=${to}`));
     const td = rows.reduce((s, r) => s + r.debit, 0), tc = rows.reduce((s, r) => s + r.credit, 0);
@@ -1815,21 +1834,21 @@ const LINES_HTML = `<table class="lines" style="margin-top:12px"><tr><th style="
   <div class="row between"><button type="button" class="small" id="paddl">+ שורה</button><span id="ptot" class="small"></span></div>`;
 
 // ---------- הצעות מחיר ודרישות תשלום ----------
-const PSTAT = { open: ['פתוחה', 'warn'], approved: ['אושרה ✓', 'ok'], converted: ['הופקה חשבונית', 'ok'], cancelled: ['בוטלה', ''] };
+const PSTAT = { open: ['פתוחה', 'warn'], approved: ['אושרה ✓', 'ok'], converted: ['הופק מסמך', 'ok'], cancelled: ['בוטלה', ''] };
 async function pageProposals(el) {
   const list = await api(C('/proposals'));
-  el.innerHTML = `<div class="row between"><h1>הצעות מחיר ודרישות תשלום · ${e(company().name)}</h1><div class="row"><button class="primary" data-pk="quote">+ הצעת מחיר</button><button data-pk="demand">+ דרישת תשלום</button></div></div>
+  el.innerHTML = `<div class="row between"><h1>הצעות מחיר ודרישות תשלום · ${e(company().name)}</h1><div class="row">${isNP() ? '' : '<button class="primary" data-pk="quote">+ הצעת מחיר</button>'}<button ${isNP() ? 'class="primary"' : ''} data-pk="demand">+ דרישת תשלום</button></div></div>
     <div class="alert info small">הצעת מחיר ודרישת תשלום אינן מסמכי מס ולא נרשמות בספרים. הלקוח מקבל קישור, יכול לאשר הצעה בלחיצה, וכשמאשרים — "הפק חשבונית" הופך אותה לחשבונית מס בלי להקליד שוב.</div>
     <div class="card">${list.length ? `<div class="table-wrap"><table class="tbl"><tr><th>סוג</th><th>מספר</th><th>תאריך</th><th>לקוח</th><th>סה"כ</th><th>מצב</th><th></th></tr>
       ${list.map(p => `<tr><td>${p.kind === 'quote' ? 'הצעת מחיר' : 'דרישת תשלום'}</td><td>${e(p.number)}</td><td>${fmtDate(p.date)}</td><td>${e(p.contact_name)}</td><td>${money(p.total)}</td>
         <td><span class="pill ${PSTAT[p.status][1]}">${PSTAT[p.status][0]}</span>${p.approved_name ? ` <span class="small muted">${e(p.approved_name)}</span>` : ''}${p.sent_at ? ' 📤' : ''}</td>
-        <td class="row">${['open', 'approved'].includes(p.status) ? `<button class="small" data-ps="${p.id}">📤 שלח</button><button class="small primary" data-pc="${p.id}">הפק חשבונית</button><button class="small" data-px="${p.id}">בטל</button>` : ''}${p.document_id ? `<button class="small" data-pd="${p.document_id}">פתח חשבונית</button>` : ''}</td></tr>`).join('')}</table></div>`
+        <td class="row">${['open', 'approved'].includes(p.status) ? `<button class="small" data-ps="${p.id}">📤 שלח</button><button class="small primary" data-pc="${p.id}">${isNP() ? 'שולם — הפק קבלה' : 'הפק חשבונית'}</button><button class="small" data-px="${p.id}">בטל</button>` : ''}${p.document_id ? `<button class="small" data-pd="${p.document_id}">פתח ${isNP() ? 'קבלה' : 'חשבונית'}</button>` : ''}</td></tr>`).join('')}</table></div>`
       : '<div class="empty">אין עדיין הצעות.</div>'}</div>`;
   $$('[data-pk]', el).forEach(b => b.onclick = () => proposalModal(b.dataset.pk));
   $$('[data-ps]', el).forEach(b => b.onclick = () => sendModal('proposals', Number(b.dataset.ps)));
   $$('[data-pd]', el).forEach(b => b.onclick = () => viewDoc(Number(b.dataset.pd)));
   $$('[data-px]', el).forEach(b => b.onclick = async () => { if (!confirm('לבטל?')) return; await post(C(`/proposals/${b.dataset.px}/cancel`)); render(); });
-  $$('[data-pc]', el).forEach(b => b.onclick = () => modal('הפקת חשבונית מההצעה', `<p>איזה מסמך להפיק?</p><div class="actions"><button class="primary" data-k="sale_invoice">חשבונית מס</button><button data-k="sale_invoice_receipt">חשבונית מס קבלה (כבר שולם)</button><button data-close>ביטול</button></div>`, {
+  $$('[data-pc]', el).forEach(b => b.onclick = () => modal(isNP() ? 'הפקת קבלה מהדרישה' : 'הפקת חשבונית מההצעה', isNP() ? `<p>התשלום התקבל? תופק קבלה על הסכום.</p><div class="actions"><button class="primary" data-k="sale_receipt">הפק קבלה</button><button data-close>ביטול</button></div>` : `<p>איזה מסמך להפיק?</p><div class="actions"><button class="primary" data-k="sale_invoice">חשבונית מס</button><button data-k="sale_invoice_receipt">חשבונית מס קבלה (כבר שולם)</button><button data-close>ביטול</button></div>`, {
     onOpen: (m, close) => $$('[data-k]', m).forEach(k => k.onclick = async () => { try { const r = await post(C(`/proposals/${b.dataset.pc}/convert`), { kind: k.dataset.k }); close(); toast('החשבונית הופקה'); await render(); viewDoc(r.document_id); } catch (ex) { fail(ex); } }) }));
 }
 async function proposalModal(kind) {
@@ -1840,7 +1859,7 @@ async function proposalModal(kind) {
     <label class="f">ח.פ של הלקוח<input name="contact_tax_id"></label>
     <label class="f">תאריך<input type="date" name="date" value="${today()}" required></label>
     ${kind === 'quote' ? `<label class="f">בתוקף עד<input type="date" name="valid_until" value="${valid}"></label>` : ''}
-    <label class="chk"><input type="checkbox" name="vat_exempt" value="1"> ללא מע"מ</label>
+    ${isNP() ? '<input type="hidden" name="vat_exempt" value="1">' : '<label class="chk"><input type="checkbox" name="vat_exempt" value="1"> ללא מע"מ</label>'}
     <label class="f full">הערה / תנאים<input name="description" placeholder="למשל: תנאי תשלום שוטף+30, אחריות שנה"></label></div>${LINES_HTML}</form>
     <div class="actions"><button class="primary" id="psave">שמור ושלח ללקוח</button><button data-close>ביטול</button></div>`, {
     wide: true, onOpen: (m, close) => {
@@ -1855,7 +1874,7 @@ async function proposalModal(kind) {
 // ---------- חשבוניות חוזרות ----------
 async function pageRecurring(el) {
   const list = await api(C('/recurring-invoices'));
-  el.innerHTML = `<div class="row between"><h1>חשבוניות חוזרות · ${e(company().name)}</h1><button class="primary" id="radd">+ חשבונית חוזרת</button></div>
+  el.innerHTML = `<div class="row between"><h1>${isNP() ? 'חיובים חוזרים' : 'חשבוניות חוזרות'} · ${e(company().name)}</h1><button class="primary" id="radd">+ ${isNP() ? 'חיוב חוזר' : 'חשבונית חוזרת'}</button></div>
     <div class="alert info small">לקוח שמשלם כל חודש (או כל כמה חודשים) את אותו סכום — החשבונית מופקת לבד בתאריך שנקבע, ונשלחת ללקוח במייל עם קישור לתשלום.</div>
     <div class="card">${list.length ? `<div class="table-wrap"><table class="tbl"><tr><th>לקוח</th><th>פירוט</th><th>סכום לפני מע"מ</th><th>תדירות</th><th>ההפקה הבאה</th><th>שליחה</th><th>מצב</th><th></th></tr>
       ${list.map(r => `<tr><td>${e(r.contact_name || '')}</td><td class="small">${e(r.lines.map(l => l.description).join(', '))}</td><td>${money(Math.round(r.lines.reduce((s, l) => s + l.quantity * l.unit_price, 0) * 100))}</td>
@@ -1872,18 +1891,18 @@ async function recurringModal(r) {
   const dl = await contactsDatalist('customer');
   modal(r.id ? 'עריכת חשבונית חוזרת' : 'חשבונית חוזרת חדשה', `<form id="rf">${dl}<div class="form c3">
     <label class="f">לקוח<input name="contact_name" list="contacts" required autocomplete="off" value="${e(r.contact_name || '')}"></label>
-    <label class="f">סוג<select name="kind"><option value="sale_invoice">חשבונית מס</option><option value="sale_invoice_receipt" ${r.kind === 'sale_invoice_receipt' ? 'selected' : ''}>חשבונית מס קבלה (הוראת קבע)</option></select></label>
+    <label class="f">סוג<select name="kind">${isNP() ? '<option value="sale_receipt">קבלה (הוראת קבע / דמי חבר)</option>' : `<option value="sale_invoice">חשבונית מס</option><option value="sale_invoice_receipt" ${r.kind === 'sale_invoice_receipt' ? 'selected' : ''}>חשבונית מס קבלה (הוראת קבע)</option>`}</select></label>
     <label class="f">כל כמה חודשים<select name="every_months">${[1, 2, 3, 6, 12].map(n => `<option value="${n}" ${r.every_months === n ? 'selected' : ''}>${n === 1 ? 'כל חודש' : n === 12 ? 'פעם בשנה' : `כל ${n} חודשים`}</option>`).join('')}</select></label>
     <label class="f">ההפקה הבאה<input type="date" name="next_date" required value="${r.next_date || today()}"></label>
     <label class="f">עד תאריך (לא חובה)<input type="date" name="end_date" value="${r.end_date || ''}"></label>
     <label class="chk"><input type="checkbox" name="auto_send" ${r.auto_send === 0 ? '' : 'checked'}> לשלוח ללקוח במייל</label>
-    <label class="chk"><input type="checkbox" name="vat_exempt" ${r.vat_exempt ? 'checked' : ''}> ללא מע"מ</label>
+    ${isNP() ? '' : `<label class="chk"><input type="checkbox" name="vat_exempt" ${r.vat_exempt ? 'checked' : ''}> ללא מע"מ</label>`}
     <label class="f full">הערה על החשבונית<input name="description" value="${e(r.description || '')}"></label></div>${LINES_HTML}</form>
     <div class="actions"><button class="primary" id="rsave">שמור</button><button data-close>ביטול</button></div>`, {
     wide: true, onOpen: (m, close) => {
       const lines = linesEditor(m, r.lines);
       $('#rsave', m).onclick = async () => { const f = $('#rf', m); if (!f.reportValidity()) return; const v = formData(f);
-        Object.assign(v, { id: r.id, lines: lines(), auto_send: f.auto_send.checked, vat_exempt: f.vat_exempt.checked, every_months: Number(v.every_months) });
+        Object.assign(v, { id: r.id, lines: lines(), auto_send: f.auto_send.checked, vat_exempt: isNP() || f.vat_exempt.checked, every_months: Number(v.every_months) });
         try { await post(C('/recurring-invoices'), v); toast('נשמר'); close(); render(); } catch (ex) { fail(ex); } };
     }
   });

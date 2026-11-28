@@ -157,7 +157,7 @@ function setFilingStatus(db, companyId, kind, period, status, extra = {}) {
   audit(db, companyId, 'filing.status', { kind, period, status });
 }
 
-const KIND_LABEL = { vat: 'דוח מע"מ', advance: 'מקדמות מס הכנסה', withholding: 'דוח 102 - ניכויים', ni: 'ביטוח לאומי (102)', annual: 'דוח שנתי', other: 'אחר' };
+const KIND_LABEL = { vat: 'דוח מע"מ', advance: 'מקדמות מס הכנסה', withholding: 'דוח 102 - ניכויים', ni: 'ביטוח לאומי (102)', payroll_tax: 'מס שכר (מלכ"ר)', annual: 'דוח שנתי', other: 'אחר' };
 
 // לוח מועדים: כל הדיווחים הצפויים ב־monthsBack חודשים אחורה ועד חודש קדימה, עם הסטטוס שלהם
 function deadlines(db, { today = new Date().toISOString().slice(0, 10), monthsBack = 6 } = {}) {
@@ -174,7 +174,8 @@ function deadlines(db, { today = new Date().toISOString().slice(0, 10), monthsBa
       const p = periodFor(c, ym);
       const beforeStart = c.start_date && p.to < c.start_date; // לפני שהתחילו לעבוד עם התוכנה — רק אם כבר נרשם משהו
       // מע"מ ומקדמות — רק לתקופות שהסתיימו
-      if (!seen.has(p.key) && p.to < today) {
+      const np = c.entity_type === 'nonprofit'; // מלכ"ר: אין דיווח מע"מ ומקדמות; במקומם מס שכר
+      if (!np && !seen.has(p.key) && p.to < today) {
         seen.add(p.key);
         for (const kind of ['vat', 'advance']) {
           const f = db.prepare('SELECT * FROM filings WHERE company_id = ? AND kind = ? AND period = ?').get(c.id, kind, p.key);
@@ -187,6 +188,11 @@ function deadlines(db, { today = new Date().toISOString().slice(0, 10), monthsBa
         const f = db.prepare(`SELECT * FROM filings WHERE company_id = ? AND kind = 'withholding' AND period = ?`).get(c.id, ym);
         if (!(beforeStart && !f)) out.push({ company_id: c.id, company: c.name, kind: 'withholding', kind_label: KIND_LABEL.withholding, period: ym, period_label: `${pad(m)}/${y}`,
           due_date: dueDate(y, m, params.deadlines.withholding), status: f ? f.status : 'open', amount: f ? f.amount : null });
+        if (np) {
+          const g = db.prepare(`SELECT * FROM filings WHERE company_id = ? AND kind = 'payroll_tax' AND period = ?`).get(c.id, ym);
+          if (!(beforeStart && !g)) out.push({ company_id: c.id, company: c.name, kind: 'payroll_tax', kind_label: KIND_LABEL.payroll_tax || 'מס שכר', period: ym, period_label: `${pad(m)}/${y}`,
+            due_date: dueDate(y, m, params.deadlines.withholding), status: g ? g.status : 'open', amount: g ? g.amount : null, note: 'מועד ודרך הדיווח — לבדיקה מול רו"ח' });
+        }
       }
     }
   }

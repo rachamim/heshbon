@@ -61,6 +61,8 @@ function createDocument(db, companyId, d) {
   const kind = d.kind;
   if (!KINDS[kind]) throw L.httpErr(400, 'סוג מסמך לא מוכר');
   if (!d.date) throw L.httpErr(400, 'חובה תאריך');
+  const NP = require('./nonprofit'); NP.checkDocument(db, companyId, kind);
+  const nonprofit = NP.isNonprofit(db, companyId);
   const params = taxparams.get(db, Number(d.date.slice(0, 4)));
   const exempt = d.vat_exempt === true || d.vat_exempt === 1 || d.vat_exempt === '1';
   const vatRate = kind === 'sale_receipt' ? 0 : (exempt ? 0 : Number(d.vat_rate ?? params.vatRate));
@@ -85,7 +87,10 @@ function createDocument(db, companyId, d) {
   }
 
   const number = d.number || (KINDS[kind].side === 'sale' ? String(nextNumber(db, companyId, kind)) : null);
-  const vatDeductible = KINDS[kind].side === 'purchase' ? Number(d.vat_deductible_pct ?? 100) : 100;
+  // מלכ"ר לא מקזז מע"מ תשומות — כל הסכום הוא הוצאה
+  const vatDeductible = KINDS[kind].side === 'purchase' ? (nonprofit ? 0 : Number(d.vat_deductible_pct ?? 100)) : 100;
+  // קבלה של עמותה שלא על חשבון חשבונית = הכנסה ישירה (דמי חבר, רישום, תרומה...)
+  const standalone = kind === 'sale_receipt' && !d.invoice_id && nonprofit;
 
   const tx = db.transaction(() => {
     let accountId = d.account_id ? Number(d.account_id) : null;
@@ -102,6 +107,7 @@ function createDocument(db, companyId, d) {
       ['sale_invoice_receipt', 'sale_receipt'].includes(kind) ? 'paid' : 'open',
       ['sale_invoice_receipt', 'sale_receipt'].includes(kind) ? total : 0);
     const docId = Number(r.lastInsertRowid);
+    if (d.project || d.invoice_id) db.prepare('UPDATE documents SET project = ?, invoice_link = ? WHERE id = ?').run(d.project ? String(d.project).trim() : null, kind === 'sale_receipt' && d.invoice_id ? 1 : 0, docId);
     if (Array.isArray(d.lines)) {
       const ins = db.prepare('INSERT INTO document_lines(document_id, description, quantity, unit_price, total) VALUES (?,?,?,?,?)');
       for (const l of d.lines) {
@@ -113,7 +119,7 @@ function createDocument(db, companyId, d) {
 
     // רישום בהנהלת חשבונות (מסמך היסטורי מיובא שכבר רשום בספרים — בלי רישום כפול)
     if (d.no_post) { audit(db, companyId, 'document.import', { id: docId, kind, number, total }); return docId; }
-    const lines = journalLinesFor(db, companyId, { kind, net, vat, total, accountId, vatDeductible, isAsset: !!d.is_asset, method: d.payment_method, bankAccountId: d.bank_account_id });
+    const lines = journalLinesFor(db, companyId, { kind, net, vat, total, accountId, vatDeductible, isAsset: !!d.is_asset, method: d.payment_method, bankAccountId: d.bank_account_id, standalone });
     const entryId = L.postEntry(db, companyId, {
       date: d.date, ref: number || d.supplier_number || null,
       description: `${KINDS[kind].label}${number ? ' ' + number : ''} - ${contact ? contact.name : (d.contact_name || '')}${d.description ? ' - ' + d.description : ''}`,
@@ -128,7 +134,7 @@ function createDocument(db, companyId, d) {
   return { id, warnings };
 }
 
-function journalLinesFor(db, companyId, { kind, net, vat, total, accountId, vatDeductible, isAsset, method, bankAccountId }) {
+function journalLinesFor(db, companyId, { kind, net, vat, total, accountId, vatDeductible, isAsset, method, bankAccountId, standalone }) {
   const role = (r) => L.accountByRole(db, companyId, r).id;
   switch (kind) {
     case 'sale_invoice':
@@ -138,6 +144,7 @@ function journalLinesFor(db, companyId, { kind, net, vat, total, accountId, vatD
     case 'sale_invoice_receipt':
       return [{ account_id: paymentAccount(db, companyId, method, bankAccountId), debit: total }, { account_id: accountId, credit: net }, { account_id: role('vat_out'), credit: vat }];
     case 'sale_receipt':
+      if (standalone) return [{ account_id: paymentAccount(db, companyId, method, bankAccountId), debit: total }, { account_id: accountId, credit: total }];
       return [{ account_id: paymentAccount(db, companyId, method, bankAccountId), debit: total }, { account_id: role('customers'), credit: total }];
     case 'purchase_invoice':
     case 'purchase_credit': {

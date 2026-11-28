@@ -444,6 +444,9 @@ function open(file) {
   if (!accCols.includes('party_id')) db.exec('ALTER TABLE accounts ADD COLUMN party_id INTEGER');
   const docCols = db.prepare('PRAGMA table_info(documents)').all().map(c => c.name);
   if (!docCols.includes('reminded_at')) db.exec('ALTER TABLE documents ADD COLUMN reminded_at TEXT');
+  if (!cols.includes('entity_type')) db.exec("ALTER TABLE companies ADD COLUMN entity_type TEXT NOT NULL DEFAULT 'company'");
+  if (!docCols.includes('project')) db.exec('ALTER TABLE documents ADD COLUMN project TEXT');
+  if (!docCols.includes('invoice_link')) db.exec('ALTER TABLE documents ADD COLUMN invoice_link INTEGER NOT NULL DEFAULT 0');
   if (!docCols.includes('reminders')) db.exec('ALTER TABLE documents ADD COLUMN reminders INTEGER NOT NULL DEFAULT 0');
   require('./taxparams').seed(db);
   return db;

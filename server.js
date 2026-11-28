@@ -171,7 +171,7 @@ function createApp(db) {
       const payable = db.prepare(`SELECT COALESCE(SUM(total - paid_amount),0) AS s FROM documents WHERE company_id = ? AND kind = 'purchase_invoice' AND status = 'open'`).get(c.id).s;
       const employees = db.prepare('SELECT COUNT(*) AS n FROM employees WHERE company_id = ? AND active = 1').get(c.id).n;
       return { id: c.id, name: c.name, vat_id: c.vat_id, income: pl.income, profit: pl.profit, banks, pendingBank: pending,
-        vatEstimate: vatNow.payable, vatPeriod: vatNow.period.label, receivable, payable, employees, advance_rate: c.advance_rate, car: [Number(today.slice(0, 4)), Number(today.slice(0, 4)) - 1].map(y => RP.carCheck(db, c.id, y)).find(x => x.atRisk) || null };
+        vatEstimate: vatNow.payable, vatPeriod: vatNow.period.label, receivable, payable, employees, advance_rate: c.advance_rate, entity_type: c.entity_type, car: [Number(today.slice(0, 4)), Number(today.slice(0, 4)) - 1].map(y => RP.carCheck(db, c.id, y)).find(x => x.atRisk) || null };
     });
     return { today, companies, deadlines: T.deadlines(db, { today, monthsBack: 12 }).filter(d => d.status === 'open' && (d.overdue || d.days_left <= 21)) };
   }));
@@ -423,10 +423,14 @@ function createApp(db) {
   });
   app.post('/api/c/:cid/documents/:id/send', sendDoc('documents'));
   app.post('/api/c/:cid/proposals/:id/send', sendDoc('proposals'));
+  // עמותה: סניפים/קבוצות ודוח לפי סניף
+  const NP = require('./src/nonprofit');
+  app.get('/api/c/:cid/projects', h((req) => NP.projects(db, cid(req))));
+  app.get('/api/c/:cid/reports/by-project', h((req) => NP.byProject(db, cid(req), Number(req.query.year) || new Date().getFullYear())));
   // הצעות מחיר ודרישות תשלום
   app.get('/api/c/:cid/proposals', h((req) => db.prepare(`SELECT id, kind, number, date, valid_until, contact_name, total, status, approved_at, approved_name, document_id, sent_at FROM proposals WHERE company_id = ? ORDER BY id DESC LIMIT 300`).all(cid(req))));
   app.post('/api/c/:cid/proposals', h((req) => S.saveProposal(db, cid(req), req.body)));
-  app.post('/api/c/:cid/proposals/:id/convert', h((req) => S.convertProposal(db, D, cid(req), Number(req.params.id), req.body.kind === 'sale_invoice_receipt' ? 'sale_invoice_receipt' : 'sale_invoice')));
+  app.post('/api/c/:cid/proposals/:id/convert', h((req) => S.convertProposal(db, D, cid(req), Number(req.params.id), ['sale_invoice_receipt', 'sale_receipt'].includes(req.body.kind) ? req.body.kind : 'sale_invoice')));
   app.post('/api/c/:cid/proposals/:id/cancel', h((req) => { db.prepare(`UPDATE proposals SET status = 'cancelled' WHERE id = ? AND company_id = ? AND status = 'open'`).run(req.params.id, cid(req)); return { ok: true }; }));
   // חשבונית חוזרת
   app.get('/api/c/:cid/recurring-invoices', h((req) => db.prepare(`SELECT r.*, c.name AS contact_name, c.email AS contact_email FROM recurring_docs r LEFT JOIN contacts c ON c.id = r.contact_id WHERE r.company_id = ? ORDER BY r.active DESC, r.next_date`).all(cid(req)).map(r => ({ ...r, lines: JSON.parse(r.lines || '[]') }))));
@@ -436,7 +440,7 @@ function createApp(db) {
     if (!ct) { if (!b.contact_name) throw L.httpErr(400, 'חובה לקוח'); ct = { id: Number(db.prepare(`INSERT INTO contacts(company_id, kind, name, tax_id) VALUES (?, 'customer', ?, ?)`).run(c, b.contact_name.trim(), b.contact_tax_id || null).lastInsertRowid) }; }
     const lines = (b.lines || []).filter(l => l.description && Number(l.unit_price) > 0); if (!lines.length) throw L.httpErr(400, 'חובה שורה עם סכום');
     if (!b.next_date) throw L.httpErr(400, 'חובה תאריך הפקה ראשון');
-    const vals = [ct.id, b.kind === 'sale_invoice_receipt' ? 'sale_invoice_receipt' : 'sale_invoice', b.description || null, JSON.stringify(lines), b.vat_exempt ? 1 : 0, Number(b.every_months || 1), Number(b.day_of_month || Number(b.next_date.slice(8, 10))), b.next_date, b.end_date || null, b.auto_send === false || b.auto_send === '0' ? 0 : 1];
+    const vals = [ct.id, ['sale_invoice_receipt', 'sale_receipt'].includes(b.kind) ? b.kind : 'sale_invoice', b.description || null, JSON.stringify(lines), b.vat_exempt ? 1 : 0, Number(b.every_months || 1), Number(b.day_of_month || Number(b.next_date.slice(8, 10))), b.next_date, b.end_date || null, b.auto_send === false || b.auto_send === '0' ? 0 : 1];
     if (b.id) { db.prepare(`UPDATE recurring_docs SET contact_id=?, kind=?, description=?, lines=?, vat_exempt=?, every_months=?, day_of_month=?, next_date=?, end_date=?, auto_send=? WHERE id = ? AND company_id = ?`).run(...vals, b.id, c); return { id: b.id }; }
     return { id: Number(db.prepare(`INSERT INTO recurring_docs(contact_id, kind, description, lines, vat_exempt, every_months, day_of_month, next_date, end_date, auto_send, company_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(...vals, c).lastInsertRowid) };
   }));

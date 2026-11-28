@@ -139,6 +139,10 @@ function postRun(db, companyId, period) {
       { account_id: role('salary_payable'), credit: t.net, memo: 'נטו לתשלום' },
     ];
     if (t.deductionsOther) lines.push({ account_id: role('suspense'), credit: t.deductionsOther, memo: 'ניכויים אחרים מהשכר' });
+    // עמותה (מלכ"ר): מס שכר 7.5% מהשכר במקום מע"מ
+    const NP = require('./nonprofit');
+    const ptax = NP.isNonprofit(db, companyId) ? NP.payrollTax(t.gross) : 0;
+    if (ptax) { NP.ensureAccounts(db, companyId); lines.push({ account_id: role('payroll_tax'), debit: ptax, memo: `מס שכר ${NP.PAYROLL_TAX_RATE}%` }, { account_id: role('payroll_tax_payable'), credit: ptax, memo: 'מס שכר לתשלום' }); }
     const entryId = L.postEntry(db, companyId, { date: lastDayOf(period), ref: `שכר ${period}`, description: `משכורות ${period} (${t.employees} עובדים)`, source: 'payroll', source_id: run.id, lines });
     db.prepare(`UPDATE payroll_runs SET status = 'posted', entry_id = ? WHERE id = ?`).run(entryId, run.id);
     const [y, m] = period.split('-').map(Number);
@@ -147,7 +151,10 @@ function postRun(db, companyId, period) {
     db.prepare(`INSERT INTO filings(company_id, kind, period, due_date, amount, status, notes) VALUES (?, 'withholding', ?, ?, ?, 'open', ?)
       ON CONFLICT(company_id, kind, period) DO UPDATE SET amount = excluded.amount, due_date = excluded.due_date, notes = excluded.notes`)
       .run(companyId, period, due, t.incomeTax + t.niTotal, `מס הכנסה ${L.fromAg(t.incomeTax)} + ביטוח לאומי ${L.fromAg(t.niTotal)}`);
-    audit(db, companyId, 'payroll.post', { period, gross: t.gross });
+    if (ptax) db.prepare(`INSERT INTO filings(company_id, kind, period, due_date, amount, status, notes) VALUES (?, 'payroll_tax', ?, ?, ?, 'open', ?)
+      ON CONFLICT(company_id, kind, period) DO UPDATE SET amount = excluded.amount, due_date = excluded.due_date, notes = excluded.notes`)
+      .run(companyId, period, due, ptax, `מס שכר ${NP.PAYROLL_TAX_RATE}% על ברוטו ${L.fromAg(t.gross)} ₪ — מועד ודרך הדיווח לבדיקה מול רו"ח`);
+    audit(db, companyId, 'payroll.post', { period, gross: t.gross, payroll_tax: ptax });
   });
   tx();
   return getRun(db, companyId, period);
@@ -159,7 +166,7 @@ function unpostRun(db, companyId, period) {
   const tx = db.transaction(() => {
     if (run.entry_id) L.deleteEntry(db, run.entry_id);
     db.prepare(`UPDATE payroll_runs SET status = 'draft', entry_id = NULL WHERE id = ?`).run(run.id);
-    db.prepare(`DELETE FROM filings WHERE company_id = ? AND kind = 'withholding' AND period = ? AND status = 'open'`).run(companyId, period);
+    db.prepare(`DELETE FROM filings WHERE company_id = ? AND kind IN ('withholding','payroll_tax') AND period = ? AND status = 'open'`).run(companyId, period);
     audit(db, companyId, 'payroll.unpost', { period });
   });
   tx();

@@ -77,8 +77,9 @@ const TYPE_LABELS = { asset: 'נכסים', liability: 'התחייבויות', eq
 
 function createCompany(db, data) {
   const tx = db.transaction(() => {
-    const r = db.prepare(`INSERT INTO companies(name, vat_id, deductions_file, address, phone, email, vat_period, advance_rate, notes, start_date)
-      VALUES (@name, @vat_id, @deductions_file, @address, @phone, @email, @vat_period, @advance_rate, @notes, @start_date)`).run({
+    const r = db.prepare(`INSERT INTO companies(name, vat_id, deductions_file, address, phone, email, vat_period, advance_rate, notes, start_date, entity_type)
+      VALUES (@name, @vat_id, @deductions_file, @address, @phone, @email, @vat_period, @advance_rate, @notes, @start_date, @entity_type)`).run({
+      entity_type: data.entity_type === 'nonprofit' ? 'nonprofit' : 'company',
       start_date: data.start_date || new Date().toISOString().slice(0, 8) + '01',
       name: data.name, vat_id: data.vat_id || null, deductions_file: data.deductions_file || null,
       address: data.address || null, phone: data.phone || null, email: data.email || null,
@@ -89,6 +90,7 @@ function createCompany(db, data) {
       const ins = db.prepare('INSERT INTO accounts(company_id, code, name, type, role, group_name, taxable) VALUES (?,?,?,?,?,?,?)');
       for (const [code, name, type, role, group] of DEFAULT_ACCOUNTS) ins.run(id, code, name, type, role, group, role === 'sales_exempt' ? 0 : 1);
     }
+    if (data.entity_type === 'nonprofit' && data.withDefaultAccounts !== false) require('./nonprofit').applyType(db, Number(id));
     audit(db, id, 'company.create', { name: data.name });
     return id;
   });
@@ -100,7 +102,8 @@ function updateCompany(db, id, data) {
   if (!cur) throw httpErr(404, 'חברה לא נמצאה');
   const m = { ...cur, ...data };
   db.prepare(`UPDATE companies SET name=@name, vat_id=@vat_id, deductions_file=@deductions_file, address=@address, phone=@phone,
-    email=@email, vat_period=@vat_period, advance_rate=@advance_rate, active=@active, notes=@notes, start_date=@start_date WHERE id=@id`).run({ ...m, start_date: m.start_date || null, advance_rate: Number(m.advance_rate || 0), id });
+    email=@email, vat_period=@vat_period, advance_rate=@advance_rate, active=@active, notes=@notes, start_date=@start_date, entity_type=@entity_type WHERE id=@id`).run({ ...m, entity_type: m.entity_type === 'nonprofit' ? 'nonprofit' : 'company', start_date: m.start_date || null, advance_rate: Number(m.advance_rate || 0), id });
+  require('./nonprofit').applyType(db, id);
   audit(db, id, 'company.update', data);
 }
 
