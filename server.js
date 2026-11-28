@@ -73,7 +73,8 @@ function createApp(db) {
     if (p) { db.prepare(`UPDATE proposals SET status = 'approved', approved_at = datetime('now'), approved_name = ? WHERE id = ?`).run(String(req.body.name || '').slice(0, 80), p.id); DB.audit(db, p.company_id, 'proposal.approved', { id: p.id, name: req.body.name }); }
     res.redirect(`/d/${req.params.token}`);
   });
-  app.get('/api/session', (req, res) => { const u = userOf(req); if (u) setSid(res, cookieToken(req)); res.json({ authed: !!u, user: pub(u), needsSetup: !hasUsers(), cloud: CLOUD }); });
+  app.get('/api/session', (req, res) => { const u = userOf(req); if (u) setSid(res, cookieToken(req));
+    if (u && CLOUD && !process.env.PUBLIC_URL) { const b = `${req.headers['x-forwarded-proto'] || req.protocol}://${req.headers['x-forwarded-host'] || req.get('host')}`; if (getSetting('public_base') !== b) setSetting('public_base', b); } res.json({ authed: !!u, user: pub(u), needsSetup: !hasUsers(), cloud: CLOUD }); });
 
   // שחזור מסד נתונים מלא (העברה לענן / שחזור גיבוי) — רק עם מפתח סודי שמוגדר בשרת
   app.post('/api/admin/restore', multer({ storage: multer.memoryStorage(), limits: { fileSize: 500 * 1024 * 1024 } }).single('file'), (req, res) => {
