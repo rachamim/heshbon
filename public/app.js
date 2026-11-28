@@ -93,6 +93,9 @@ const ROUTES = {
   'payroll': ['שכר ועובדים', pagePayroll, '👥'],
   'reports': ['דוחות', pageReports, '📊'],
   'archive': ['ארכיון דוחות', pageArchive, '🗄️'],
+  'related': ['בעלי מניות וחברות קשורות', pageRelated, '🤝'],
+  'savings': ['חיסכון וחריגים', pageSavings, '💰'],
+  'advisor': ['יועץ מס ומכתבי רשויות', pageAdvisor, '🧠'],
   'journal': ['פקודות יומן', pageJournal, '📒'],
   'connections': ['חיבורים', pageConnections, '🔌'],
   'requests': ['בקשות ושינויים', pageRequests, '💬'],
@@ -238,7 +241,7 @@ function deadlineTable(list) {
   if (!list.length) return '<div class="empty">אין</div>';
   return `<div class="table-wrap"><table><tr><th>מועד</th><th>חברה</th><th>מה</th><th>תקופה</th><th>סכום</th><th>מצב</th><th></th></tr>
     ${list.map(d => `<tr><td>${fmtDate(d.due_date)}</td><td>${e(d.company)}</td><td>${e(d.kind_label)}</td><td>${e(d.period_label)}</td>
-      <td>${d.amount != null ? money(d.amount) : ''}</td>
+      <td>${d.amount != null ? money(d.amount) : ''}${d.late && d.late.cost ? `<div class="small" style="color:#b91c1c">ריבית איחור משוערת: ${money(d.late.cost)} (${d.late.days} ימים) · עוד ${money(d.late.perMonth)} כל חודש</div>` : ''}</td>
       <td>${d.status === 'paid' ? '<span class="pill ok">שולם</span>' : d.status === 'filed' ? '<span class="pill info">דווח</span>' : d.overdue ? `<span class="pill bad">באיחור ${-d.days_left} ימים</span>` : `<span class="pill warn">עוד ${d.days_left} ימים</span>`}</td>
       <td class="row">${d.kind === 'reminder' ? `<button class="small" data-rem="${d.reminder_id}">בוצע</button>` :
         d.status !== 'paid' ? `${['vat', 'advance'].includes(d.kind) && d.status === 'open' ? `<button class="small" data-open-vat="${d.company_id}" data-period="${d.period}">פתח דוח</button>` : ''}
@@ -776,6 +779,119 @@ async function pageArchive(el) {
       poll();
     } catch (ex) { fail(ex); b.disabled = false; b.textContent = 'נסה שוב'; }
   };
+}
+
+// ---------- בעלי מניות וחברות קשורות ----------
+async function pageRelated(el) {
+  const d = await api('/api/related');
+  const { parties, matrix, checks, agreements, rate } = d;
+  const people = parties.filter(p => p.kind !== 'company');
+  const sign = (b) => b > 0 ? `<span class="neg">חייב לחברה ${money(b)}</span>` : b < 0 ? `<span class="pos">החברה חייבת לו ${money(-b)}</span>` : '<span class="muted">0</span>';
+  el.innerHTML = `<div class="row between"><h1>בעלי מניות וחברות קשורות</h1><div class="row"><button id="addp">+ בעל מניות / צד קשור</button><button id="agr" class="primary">📝 הסכם הלוואה</button></div></div>
+    ${matrix.people.map(p => `<div class="card"><h2>${e(p.name)} — התמונה המלאה</h2><div class="grid c3">
+      <div class="stat">החברות חייבות לו<b class="pos">${money(p.owedToHim)}</b></div><div class="stat">הוא חייב לחברות<b class="neg">${money(p.heOwes)}</b></div>
+      <div class="stat">נטו<b>${p.net >= 0 ? 'מגיע לו ' + money(p.net) : 'הוא חייב ' + money(-p.net)}</b></div></div></div>`).join('')}
+    ${checks.length ? `<div class="card"><h2>⚠️ חשיפות מס</h2>${checks.map(c => `<div class="alert ${c.type === '3t1' ? 'bad' : 'warn'} small">${e(c.text)}</div>`).join('')}<p class="small muted">ריבית סעיף 3(ט) השנה: ${rate}%. ההחלטה מה לעשות — עם רו"ח.</p></div>` : ''}
+    <div class="card"><h2>מי חייב למי</h2>${matrix.rows.length ? `<div class="table-wrap"><table><tr><th>חברה</th><th>מול</th><th>יתרה</th></tr>
+      ${matrix.rows.map(r => `<tr><td>${e(r.company)}</td><td>${e(r.party)}</td><td>${sign(r.balance)}</td></tr>`).join('')}</table></div>`
+      : '<div class="empty">עוד אין יתרות. מתחילים מיתרות הפתיחה שבדוח המבוקר האחרון (למטה), ואז משייכים העברות.</div>'}
+      ${matrix.mismatches.length ? `<h3>אי-התאמות בין החברות</h3>${matrix.mismatches.map(m => `<div class="alert warn small">${e(m.a)} רושמת מול ${e(m.b)} ${money(m.aSays)}, והצד השני רושם ${money(m.bSays)}. הפרש ${money(m.diff)}.</div>`).join('')}` : ''}</div>
+    <div class="card"><h2>1. יתרות פתיחה מהדוח המבוקר</h2><p class="small">פותחים את הדוח המבוקר האחרון של כל חברה (בארכיון הדוחות), מוצאים בביאורים את "בעלי מניות" / "חברות קשורות", ומכניסים כאן את היתרה ליום המאזן. זו נקודת ההתחלה שרו"ח כבר חתם עליה.</p>
+      <form id="opf" class="form"><label class="f">חברה<select name="company_id">${state.companies.map(c => `<option value="${c.id}">${e(c.name)}</option>`).join('')}</select></label>
+      <label class="f">מול<select name="party_id">${parties.map(p => `<option value="${p.id}">${e(p.name)}</option>`).join('')}</select></label>
+      <label class="f">ליום<input type="date" name="date" value="${new Date().getFullYear() - 1}-01-01"></label>
+      <label class="f">סכום (₪)<input name="amount" type="number" step="0.01" required></label>
+      <label class="f">כיוון<select name="dir"><option value="1">הצד חייב לחברה</option><option value="-1">החברה חייבת לצד</option></select></label>
+      <label class="f">מקור<input name="note" placeholder="למשל: ביאור 7 לדוח 2024"></label></form>
+      <div class="actions"><button class="primary" id="opgo">רשום יתרת פתיחה</button></div></div>
+    <div class="card"><h2>2. העברות שמחכות לשיוך</h2><div id="trf" class="small muted">טוען…</div></div>
+    <div class="card"><h2>בעלי מניות</h2>${people.length ? `<table><tr><th>שם</th><th>ת.ז</th><th>החזקות</th><th>זיהוי בבנק</th><th></th></tr>${people.map(p => `<tr><td>${e(p.name)}</td><td>${e(p.id_number || '')}</td><td class="small">${p.holdings.map(h => `${e(h.company)} ${h.percent}%`).join(' · ') || '—'}</td><td class="small">${e(p.hints || '')}</td><td><button class="small" data-ep="${p.id}">עריכה</button></td></tr>`).join('')}</table>` : '<div class="empty">הוסף את עצמך כבעל מניות, עם האחוזים בכל חברה ומילים לזיהוי בבנק (שם, מספר החשבון הפרטי).</div>'}</div>
+    <div class="card"><h2>הסכמי הלוואה</h2>${agreements.length ? `<table><tr><th>תאריך</th><th>חברה</th><th>צד</th><th>כיוון</th><th>סכום</th><th></th></tr>${agreements.map(a => `<tr><td>${fmtDate(a.date)}</td><td>${e(a.company)}</td><td>${e(a.party)}</td><td>${a.direction === 'to_party' ? 'החברה מלווה' : 'הצד מלווה לחברה'}</td><td>${money(a.amount)}</td><td><a class="btn small" target="_blank" href="/api/related/agreements/${a.id}/print">🖨 הסכם</a></td></tr>`).join('')}</table>` : '<div class="empty">אין עדיין הסכמים.</div>'}</div>`;
+  const partyModal = (p) => modal(p ? 'עריכת בעל מניות' : 'בעל מניות / צד קשור', `<form id="pf" class="form">
+      <label class="f">שם<input name="name" required value="${e(p ? p.name : '')}"></label><label class="f">ת.ז / ח.פ<input name="id_number" value="${e(p ? p.id_number : '')}"></label>
+      <label class="f">סוג<select name="kind"><option value="person">אדם (בעל מניות / קרוב)</option><option value="external" ${p && p.kind === 'external' ? 'selected' : ''}>חברה קשורה חיצונית</option></select></label>
+      <label class="f full">מילים לזיהוי בתנועות בנק (מופרדות בפסיק)<input name="hints" placeholder="רמי דמרי, דמרי רמי, 386045" value="${e(p ? p.hints : '')}"></label>
+      <label class="f full">כתובת (להסכמים)<input name="address" value="${e(p ? p.address : '')}"></label>
+      <div class="full"><b>אחוזי החזקה</b>${state.companies.map(c => { const h = p && p.holdings.find(x => x.company_id === c.id); return `<div class="row small"><span style="width:240px">${e(c.name)}</span><input type="number" step="0.01" min="0" max="100" data-h="${c.id}" value="${h ? h.percent : ''}" style="width:90px"> %</div>`; }).join('')}</div></form>
+      <div class="actions"><button class="primary" id="ps">שמור</button><button data-close>ביטול</button></div>`, { wide: true, onOpen: (m, close) => $('#ps', m).onclick = async () => {
+        const f = $('#pf', m); if (!f.reportValidity()) return; const d = formData(f);
+        d.holdings = $$('[data-h]', m).map(i => ({ company_id: Number(i.dataset.h), percent: Number(i.value || 0) })); if (p) d.id = p.id;
+        try { await post('/api/related/parties', d); close(); render(); } catch (ex) { fail(ex); } } });
+  $('#addp').onclick = () => partyModal(null);
+  $$('[data-ep]', el).forEach(b => b.onclick = () => partyModal(people.find(p => p.id == b.dataset.ep)));
+  $('#opgo').onclick = async () => { const f = $('#opf'); if (!f.reportValidity()) return; const d = formData(f);
+    try { await post('/api/related/opening', { company_id: d.company_id, party_id: d.party_id, date: d.date, amount: Number(d.amount) * Number(d.dir), note: d.note }); toast('נרשם'); render(); } catch (ex) { fail(ex); } };
+  $('#agr').onclick = () => modal('הסכם הלוואה', `<form id="af" class="form">
+      <label class="f">חברה<select name="company_id">${state.companies.map(c => `<option value="${c.id}">${e(c.name)}</option>`).join('')}</select></label>
+      <label class="f">מול<select name="party_id">${parties.map(p => `<option value="${p.id}">${e(p.name)}</option>`).join('')}</select></label>
+      <label class="f">מי מלווה<select name="direction"><option value="to_party">החברה מלווה לצד</option><option value="from_party">הצד מלווה לחברה</option></select></label>
+      <label class="f">סכום (₪)<input name="amount" type="number" step="0.01" required></label><label class="f">תאריך<input type="date" name="date" value="${new Date().toISOString().slice(0, 10)}" required></label>
+      <label class="f">ריבית<select name="interest_mode"><option value="section3t">לפי סעיף 3(ט) (${rate}% השנה)</option><option value="none">בלי ריבית</option><option value="fixed">ריבית קבועה</option></select></label>
+      <label class="f">שיעור קבוע (%)<input name="interest_rate" type="number" step="0.01"></label>
+      <label class="f">תקופה בחודשים (ריק = לפי דרישה)<input name="term_months" type="number"></label>
+      <div class="full hint">כשהחברה מלווה לבעל מניות — חובה ריבית של 3(ט) לפחות, אחרת היא נזקפת כהכנסה. כשבעל המניות מלווה לחברה — אפשר בלי ריבית.</div></form>
+      <div class="actions"><button class="primary" id="ag">צור הסכם להדפסה</button><button data-close>ביטול</button></div>`, { wide: true, onOpen: (m, close) => $('#ag', m).onclick = async () => {
+        const f = $('#af', m); if (!f.reportValidity()) return;
+        try { const r = await post('/api/related/agreements', formData(f)); close(); window.open(`/api/related/agreements/${r.id}/print`, '_blank'); render(); } catch (ex) { fail(ex); } } });
+  // העברות לשיוך
+  const t = await api('/api/related/transfers');
+  const pOpts = (excl) => parties.filter(p => p.company_id !== excl).map(p => `<option value="${p.id}">${e(p.name)}</option>`).join('');
+  $('#trf').innerHTML = (t.pairs.length || t.single.length) ? `${t.pairs.length ? `<h3>העברות בין החברות (נמצאו בשני הצדדים)</h3><table><tr><th>תאריך</th><th>מ־</th><th>אל</th><th>סכום</th><th></th></tr>${t.pairs.map((p, i) => `<tr><td>${fmtDate(p.out.date)}</td><td>${e(p.out.company)}</td><td>${e(p.in.company)}</td><td>${money(p.amount)}</td><td><button class="primary small" data-pair="${i}">רשום בשתי החברות</button></td></tr>`).join('')}</table>` : ''}
+    ${t.single.length ? `<h3>תנועות שנראות כמו העברה לבעל מניות / חברה קשורה</h3><table><tr><th>תאריך</th><th>חברה</th><th>תיאור</th><th>סכום</th><th>מול</th><th></th></tr>${t.single.map((x, i) => `<tr><td>${fmtDate(x.txn.date)}</td><td>${e(x.txn.company)}</td><td class="small">${e(x.txn.description)}</td><td>${money(x.txn.amount)}</td><td><select data-sp="${i}">${pOpts(x.txn.company_id).replace(`value="${x.party.id}"`, `value="${x.party.id}" selected`)}</select></td><td><button class="small primary" data-one="${i}">שייך</button></td></tr>`).join('')}</table>` : ''}`
+    : 'אין כרגע העברות שמחכות. אחרי שמושכים תנועות בנק בכל החברות, ההעברות ביניהן יופיעו כאן לבד.';
+  $$('[data-pair]', el).forEach(b => b.onclick = async () => { const p = t.pairs[b.dataset.pair]; try { await post('/api/related/pair', { out_id: p.out.id, in_id: p.in.id }); toast('נרשם בשתי החברות'); render(); } catch (ex) { fail(ex); } });
+  $$('[data-one]', el).forEach(b => b.onclick = async () => { const x = t.single[b.dataset.one]; try { await post('/api/related/post', { company_id: x.txn.company_id, txn_id: x.txn.id, party_id: $(`[data-sp="${b.dataset.one}"]`).value }); toast('שויך'); render(); } catch (ex) { fail(ex); } });
+}
+
+// ---------- חיסכון וחריגים ----------
+async function pageSavings(el) {
+  const [g, c] = await Promise.all([api('/api/savings'), api(C('/savings'))]);
+  const dormant = g.costs.filter(x => x.dormant);
+  el.innerHTML = `<h1>חיסכון וחריגים</h1>
+    <div class="card"><h2>כמה עולה להחזיק כל חברה (12 חודשים אחרונים)</h2><div class="table-wrap"><table><tr><th>חברה</th><th>הכנסות</th><th>הוצאות</th><th>רו"ח / הנה"ח</th><th>בנק</th><th>אגרות</th><th></th></tr>
+      ${g.costs.map(x => `<tr><td>${e(x.name)}${x.active ? '' : ' <span class="pill">לא פעילה</span>'}</td><td>${money(x.income)}</td><td>${money(x.expenses)}</td><td>${money(x.cpa)}</td><td>${money(x.bank)}</td><td>${money(x.fees)}</td><td class="small">${x.hint ? `<span class="pill warn">${e(x.hint)}</span>` : ''}</td></tr>`).join('')}</table></div>
+      ${dormant.length ? `<div class="alert info small">${dormant.length} חברות בלי הכנסות בשנה האחרונה. כל אחת עדיין עולה אגרה שנתית, דוח שנתי ושכ"ט. סגירה או הקפאה — החלטה עם רו"ח.</div>` : ''}
+      <p class="small muted">רו"ח: הסכום שנרשם בשנה האחרונה. כשהתוכנה מכינה את הדיווחים החודשיים, נשאר לרו"ח בעיקר המאזן השנתי — בסיס טוב למשא ומתן על השכ"ט.</p></div>
+    <div class="card"><h2>תשלומים בלי חשבונית — ${e(company().name)}</h2>${c.noInvoice.list.length ? `<p>${c.noInvoice.list.length} תשלומים בסך ${money(c.noInvoice.total)} נרשמו כהוצאה בלי חשבונית. מע"מ שלא קוזז: <b>${money(c.noInvoice.vatLost)}</b>.</p>
+      <div class="table-wrap"><table><tr><th>תאריך</th><th>תיאור</th><th>סכום</th><th>מע"מ אבוד</th><th></th></tr>${c.noInvoice.list.slice(0, 60).map(x => `<tr><td>${fmtDate(x.date)}</td><td class="small">${e(x.description)}</td><td>${money(x.amount)}</td><td>${money(x.vatLost)}</td><td><a class="btn small" href="mailto:?subject=${encodeURIComponent('בקשה לחשבונית מס')}&body=${encodeURIComponent(`שלום,\n\nבתאריך ${new Date(x.date).toLocaleDateString('he-IL')} שילמנו לכם ${(x.amount / 100).toLocaleString('he-IL')} ₪ (${x.description}).\nנודה לשליחת חשבונית מס על התשלום לכתובת זו.\n\nתודה,\n${company().name}`)}">בקש חשבונית</a></td></tr>`).join('')}</table></div>` : '<div class="empty">אין תשלומים כאלה 👍</div>'}</div>
+    <div class="card"><h2>גבייה — ${e(company().name)}</h2>${c.receivables.list.length ? `<div class="grid c4">${['0-30', '31-45', '46-60', '60+'].map(k => `<div class="stat">${k} ימים<b class="${k === '60+' ? 'neg' : ''}">${money(c.receivables.buckets[k] || 0)}</b></div>`).join('')}</div>
+      <div class="table-wrap"><table><tr><th>לקוח</th><th>חשבונית</th><th>תאריך</th><th>ימים</th><th>פתוח</th><th>תזכורות</th><th></th></tr>${c.receivables.list.map(x => `<tr><td>${e(x.contact_name)}</td><td>${e(x.number)}</td><td>${fmtDate(x.date)}</td><td>${x.age}</td><td>${money(x.open)}</td><td class="small">${x.reminders || 0}${x.reminded_at ? ' · אחרונה ' + fmtDate(x.reminded_at.slice(0, 10)) : ''}</td><td>${x.age > 30 ? `<button class="small primary" data-rem="${x.id}" data-mail="${e(x.email || '')}">שלח תזכורת</button>` : ''}</td></tr>`).join('')}</table></div>` : '<div class="empty">אין חשבוניות פתוחות.</div>'}</div>
+    <div class="card"><h2>עמלות בנק</h2>${g.bank.fees.length ? `<table>${g.bank.fees.map(f => `<tr><td>${e(f.account)}</td><td>${money(f.yearly)} בשנה</td></tr>`).join('')}</table><p class="small muted">עם הסכום ביד מתמקחים מול הבנק על מסלול עמלות.</p>` : '<div class="empty">אין עדיין תנועות בנק לניתוח.</div>'}</div>
+    <div class="card"><h2>מנויים וחיובים חוזרים</h2>${g.bank.subs.length ? `<table><tr><th>חיוב</th><th>לחודש</th><th>לשנה</th><th>חברות</th></tr>${g.bank.subs.slice(0, 40).map(x => `<tr><td class="small">${e(x.name)}</td><td>${money(x.monthly)}</td><td>${money(x.yearly)}</td><td class="small">${x.companies.map(e).join(', ')}${x.duplicate ? ' <span class="pill bad">כפול?</span>' : ''}</td></tr>`).join('')}</table>` : '<div class="empty">אין עדיין תנועות כרטיס/בנק לניתוח.</div>'}</div>
+    <div class="card"><h2>ריבית על איחור ברשויות</h2><p class="small">בכל דיווח באיחור במסך "מה צריך לעשות" מוצגת הערכת ריבית והפרשי הצמדה. שיעור שנתי משוער: <input id="lr" type="number" step="0.1" value="${g.lateRate}" style="width:70px">% <button class="small" id="lrs">שמור</button></p></div>`;
+  $('#lrs').onclick = async () => { await put('/api/savings/late-rate', { rate: $('#lr').value }); toast('נשמר'); };
+  $$('[data-rem]', el).forEach(b => b.onclick = async () => {
+    const r = await api(`/api/documents/${b.dataset.rem}/reminder`);
+    modal('תזכורת תשלום', `<form id="rf" class="form"><label class="f full">אל (מייל הלקוח)<input name="to" type="email" required value="${e(b.dataset.mail)}" dir="ltr"></label>
+      <label class="f full">נושא<input name="subject" value="${e(r.subject)}"></label><label class="f full">תוכן<textarea name="text" rows="9">${e(r.text)}</textarea></label></form>
+      <div class="actions"><button class="primary" id="rs">שלח</button><button data-close>ביטול</button></div>`, { wide: true, onOpen: (m, close) => $('#rs', m).onclick = async () => {
+        const f = $('#rf', m); if (!f.reportValidity()) return;
+        try { const x = await post(`/api/documents/${b.dataset.rem}/reminder`, formData(f)); if (x.mailto) location.href = x.mailto; else toast('נשלח מ-' + x.from); close(); render(); } catch (ex) { fail(ex); } } });
+  });
+}
+
+// ---------- יועץ מס ומכתבי רשויות ----------
+async function pageAdvisor(el) {
+  el.innerHTML = `<h1>יועץ מס ומכתבי רשויות</h1>
+    <div class="alert info small">ההצעות נבנות רק מהנתונים שבתוכנה ונועדו לתכנון מס חוקי. כל הצעה ותשובה — טיוטה, ולא נשלח שום דבר בלי אישור שלך. לפני ביצוע מהלך מס — רו"ח.</div>
+    <div class="card"><h2>הצעות לחיסכון במס</h2><div class="row"><select id="tpc"><option value="">כל החברות</option>${state.companies.map(c => `<option value="${c.id}">${e(c.name)}</option>`).join('')}</select><button class="primary" id="tpgo">🧠 נתח והצע</button></div><div id="tpout" style="white-space:pre-wrap;margin-top:12px"></div></div>
+    <div class="card"><h2>תשובה למכתב מרשות המסים</h2><form id="arf" class="form">
+      <label class="f">חברה<select name="company_id">${state.companies.map(c => `<option value="${c.id}" ${c.id === state.cid ? 'selected' : ''}>${e(c.name)}</option>`).join('')}</select></label>
+      <label class="f">המכתב (PDF או צילום)<input type="file" name="file" accept=".pdf,image/*"></label>
+      <label class="f full">או הדבק את תוכן המכתב<textarea name="text" rows="4"></textarea></label>
+      <label class="f full">מה אתה יודע על העניין (לא חובה)<textarea name="notes" rows="2" placeholder="למשל: הרכב משמש רק לעבודה; כבר שילמנו חלק"></textarea></label></form>
+      <div class="actions"><button class="primary" id="argo">✍️ הכן טיוטת תשובה</button></div>
+      <div id="arout" style="display:none"><label class="f full">טיוטה (אפשר לערוך)<textarea id="ardraft" rows="18"></textarea></label>
+        <div class="row"><input id="arto" type="email" placeholder="כתובת הנמען ברשות" dir="ltr" style="flex:1"><input id="arsub" placeholder="נושא"><label class="chk small"><input type="checkbox" id="arok"> קראתי ומאשר לשלוח</label><button id="arsend" class="primary">שלח</button><button id="arcopy">העתק</button></div></div></div>`;
+  $('#tpgo').onclick = async () => { const b = $('#tpgo'); b.disabled = true; b.textContent = 'מנתח…'; $('#tpout').textContent = '';
+    try { const r = await post('/api/advisor/tax-plan', { company_id: $('#tpc').value || null }); $('#tpout').textContent = r.text; } catch (ex) { fail(ex); } b.disabled = false; b.textContent = '🧠 נתח והצע'; };
+  $('#argo').onclick = async () => { const b = $('#argo'); const fd = new FormData($('#arf')); if (!fd.get('text') && !(fd.get('file') && fd.get('file').size)) return toast('צרף את המכתב או הדבק את התוכן', true);
+    b.disabled = true; b.textContent = 'כותב…';
+    try { const r = await fetch('/api/advisor/authority', { method: 'POST', body: fd }).then(x => x.json()); if (r.error) throw new Error(r.error); $('#ardraft').value = r.text; $('#arout').style.display = ''; } catch (ex) { fail(ex); }
+    b.disabled = false; b.textContent = '✍️ הכן טיוטת תשובה'; };
+  $('#arcopy').onclick = () => { navigator.clipboard.writeText($('#ardraft').value); toast('הועתק'); };
+  $('#arsend').onclick = async () => { if (!$('#arok').checked) return toast('סמן שקראת ואתה מאשר', true); if (!$('#arto').value) return toast('חסרה כתובת', true);
+    try { const r = await post('/api/advisor/send', { to: $('#arto').value, subject: $('#arsub').value, text: $('#ardraft').value, approved: true }); if (r.mailto) location.href = r.mailto; else toast('נשלח'); } catch (ex) { fail(ex); } };
 }
 
 async function pageJournal(el) {

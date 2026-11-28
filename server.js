@@ -323,6 +323,51 @@ function createApp(db) {
   app.put('/api/requests/:id', h((req) => { db.prepare('UPDATE requests SET status = ?, answer = ? WHERE id = ?').run(req.body.status || 'sent', req.body.answer || null, req.params.id); return { ok: true }; }));
 
   // ---------- ארכיון טבלאות (אקסל) ----------
+  // ---------- בעלי מניות וחברות קשורות ----------
+  const RL = require('./src/related');
+  const SV = require('./src/savings');
+  const ADV = require('./src/advisor');
+  app.get('/api/related', h(() => ({ parties: RL.listParties(db), matrix: RL.matrix(db), checks: RL.taxChecks(db), agreements: RL.listAgreements(db), rate: taxparams.get(db, new Date().getFullYear()).section3t })));
+  app.post('/api/related/parties', h((req) => RL.saveParty(db, req.body)));
+  app.post('/api/related/opening', h((req) => RL.setOpening(db, Number(req.body.company_id), Number(req.body.party_id), req.body.date, Number(req.body.amount), req.body.note)));
+  app.get('/api/related/transfers', h(() => RL.suggestTransfers(db)));
+  app.post('/api/related/post', h((req) => ({ entry_id: RL.postToParty(db, Number(req.body.company_id), req.body.txn_id, req.body.party_id) })));
+  app.post('/api/related/pair', h((req) => RL.postPair(db, Number(req.body.out_id), Number(req.body.in_id))));
+  app.post('/api/related/agreements', h((req) => RL.saveAgreement(db, req.body)));
+  app.get('/api/related/agreements/:id/print', (req, res) => { try { res.type('html').send(RL.agreementHtml(db, Number(req.params.id))); } catch (e) { res.status(e.status || 500).send(e.message); } });
+
+  // ---------- חיסכון וחריגים ----------
+  app.get('/api/savings', h(() => ({ costs: SV.companyCosts(db), bank: SV.bankFeesAndSubs(db), lateRate: Number(getSetting('late_interest_rate') || 6) })));
+  app.get('/api/c/:cid/savings', h((req) => ({ noInvoice: SV.paymentsWithoutInvoice(db, cid(req)), receivables: SV.receivables(db, cid(req)) })));
+  app.put('/api/savings/late-rate', h((req) => { setSetting('late_interest_rate', String(Number(req.body.rate) || 6)); return { ok: true }; }));
+  const smtpSend = async (to, subject, text) => {
+    const conn = db.prepare(`SELECT * FROM connections WHERE type = 'imap' ORDER BY active DESC, id LIMIT 1`).get();
+    if (!conn) return { sent: false, mailto: `mailto:${encodeURIComponent(to || '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}` };
+    const cfg = MAIL.cfgOf(conn);
+    const smtpHost = { 'imap.gmail.com': 'smtp.gmail.com', 'outlook.office365.com': 'smtp.office365.com' }[cfg.host] || cfg.host.replace(/^imap\./, 'smtp.');
+    const port = smtpHost === 'smtp.office365.com' ? 587 : 465;
+    await require('nodemailer').createTransport({ host: smtpHost, port, secure: port === 465, auth: { user: cfg.user, pass: cfg.pass } }).sendMail({ from: cfg.user, to, subject, text });
+    return { sent: true, from: cfg.user };
+  };
+  app.get('/api/documents/:id/reminder', h((req) => SV.reminderText(db, Number(req.params.id))));
+  // נשלח רק בלחיצה של אדם, לכתובת שהוא אישר
+  app.post('/api/documents/:id/reminder', h(async (req) => {
+    const b = req.body; if (!b.to) throw L.httpErr(400, 'חסרה כתובת מייל של הלקוח');
+    const r = await smtpSend(b.to, b.subject, b.text);
+    db.prepare(`UPDATE documents SET reminded_at = datetime('now'), reminders = reminders + 1 WHERE id = ?`).run(Number(req.params.id));
+    const d = db.prepare('SELECT contact_id FROM documents WHERE id = ?').get(Number(req.params.id));
+    if (d && d.contact_id) db.prepare('UPDATE contacts SET email = COALESCE(email, ?) WHERE id = ?').run(b.to, d.contact_id);
+    return r;
+  }));
+
+  // ---------- יועץ: תכנון מס ותשובות לרשויות ----------
+  app.post('/api/advisor/tax-plan', h(async (req) => ADV.taxPlan(db, AI, req.body.company_id ? Number(req.body.company_id) : null)));
+  app.post('/api/advisor/authority', upload.single('file'), h(async (req) => ADV.authorityReply(db, AI, {
+    companyId: Number(req.body.company_id), letterText: req.body.text || '', notes: req.body.notes || '',
+    buffer: req.file ? req.file.buffer : null, mimeType: req.file ? (req.file.mimetype || '').replace('image/jpg', 'image/jpeg') : null })));
+  // שליחה רק אחרי אישור אדם (לחיצה על "שלח" עם כתובת)
+  app.post('/api/advisor/send', h(async (req) => { const b = req.body; if (!b.to || !b.text || !b.approved) throw L.httpErr(400, 'שליחה רק אחרי אישור'); DB.audit(db, null, 'advisor.send', { to: b.to, subject: b.subject }); return smtpSend(b.to, b.subject || 'תשובה', b.text); }));
+
   // ---------- ארכיון דוחות ----------
   const AR = require('./src/archive');
   app.get('/api/c/:cid/archive', h((req) => ({ kinds: AR.KINDS, list: AR.list(db, cid(req)) })));
@@ -643,7 +688,10 @@ function createApp(db) {
   }));
 
   // ---------- מועדים ותזכורות ----------
-  app.get('/api/deadlines', h((req) => T.deadlines(db, { monthsBack: Number(req.query.months || 6) })));
+  app.get('/api/deadlines', h((req) => {
+    const rate = Number(getSetting('late_interest_rate') || 6);
+    return T.deadlines(db, { monthsBack: Number(req.query.months || 6) }).map(d => d.overdue && d.amount > 0 ? { ...d, late: SV.lateCost(d.amount, d.due_date, rate) } : d);
+  }));
   app.post('/api/reminders', h((req) => {
     const b = req.body; const r = db.prepare('INSERT INTO reminders(company_id, title, due_date, notes) VALUES (?,?,?,?)').run(b.company_id || null, b.title, b.due_date || null, b.notes || null);
     return { id: Number(r.lastInsertRowid) };

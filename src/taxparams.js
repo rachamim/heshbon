@@ -4,6 +4,7 @@
 
 const PARAMS = {
   2024: {
+    section3t: 6.91, // ריבית מינימלית להלוואה לצד קשור (סעיף 3(ט))
     vatRate: 17,
     brackets: [[7010, 10], [10060, 14], [16150, 20], [22440, 31], [46690, 35], [Infinity, 47]],
     surtaxMonthly: 60130, surtaxRate: 3,
@@ -15,6 +16,7 @@ const PARAMS = {
     deadlines: { vat: 19, advance: 19, withholding: 15, ni: 15 }
   },
   2025: {
+    section3t: 6.69,
     vatRate: 18,
     // מדרגות מס חודשיות על הכנסה מיגיעה אישית
     brackets: [[7010, 10], [10060, 14], [16150, 20], [22440, 31], [46690, 35], [Infinity, 47]],
@@ -27,6 +29,7 @@ const PARAMS = {
     deadlines: { vat: 19, advance: 19, withholding: 15, ni: 15 }
   },
   2026: {
+    section3t: 6.53, // פורסם בק"ת 12151, התשפ"ו
     vatRate: 18,
     brackets: [[7010, 10], [10060, 14], [19000, 20], [25100, 31], [46690, 35], [Infinity, 47]],
     surtaxMonthly: 60130, surtaxRate: 3,

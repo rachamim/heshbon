@@ -368,3 +368,53 @@ test('מבנה אחיד: ייבוא מסמכים (C100/D110/D120) מריווחי
   const again = K.importInto(db, cid, buf, { mode: 'full' });
   assert.strictEqual(again.docs, 0, 'לא מייבא פעמיים');
 });
+
+test('צדדים קשורים: העברה בין חברות נרשמת בשני הצדדים, יתרת בעל מניות, 3(ט) ו-3(ט1), הסכם', () => {
+  const RL = require('../src/related');
+  const db = DB.open(':memory:');
+  const a = L.createCompany(db, { name: 'דמרי מתכות בע"מ', vat_id: '515974020', start_date: '2025-01-01' });
+  const b = L.createCompany(db, { name: 'סמארטי בע"מ', vat_id: '515838522', start_date: '2025-01-01' });
+  const ba = B.createBankAccount(db, a, { name: 'פועלים', kind: 'bank' });
+  const bb = B.createBankAccount(db, b, { name: 'לאומי', kind: 'bank' });
+  const ins = (acc, date, desc, amt, h) => db.prepare('INSERT INTO bank_txns(bank_account_id, date, description, amount, hash) VALUES (?,?,?,?,?)').run(acc, date, desc, amt, h);
+  ins(ba, '2026-05-01', 'העברה לסמארטי', -1000000, 'x1');
+  ins(bb, '2026-05-02', 'העברה מדמרי', 1000000, 'x2');
+  ins(ba, '2026-06-01', 'העברה דמרי רמי', -500000, 'x3');
+  const rami = RL.saveParty(db, { name: 'רמי דמרי', kind: 'person', hints: 'דמרי רמי', holdings: [{ company_id: a, percent: 100 }] }).id;
+  const t = RL.suggestTransfers(db);
+  assert.strictEqual(t.pairs.length, 1); assert.strictEqual(t.single.length, 1); assert.strictEqual(t.single[0].party.id, rami);
+  RL.postPair(db, t.pairs[0].out.id, t.pairs[0].in.id);
+  RL.postToParty(db, a, t.single[0].txn.id, rami);
+  RL.setOpening(db, a, rami, '2025-01-01', 2000, 'מבוקר 2024'); // חייב 2,000 מסוף 2024
+  const m = RL.matrix(db);
+  const ab = m.rows.find(r => r.company_id === a && r.kind === 'company'); const bA = m.rows.find(r => r.company_id === b && r.kind === 'company');
+  assert.strictEqual(ab.balance, 1000000); assert.strictEqual(bA.balance, -1000000); assert.strictEqual(m.mismatches.length, 0);
+  assert.strictEqual(m.people[0].heOwes, 700000);
+  const checks = RL.taxChecks(db, 2026);
+  assert.ok(checks.some(c => c.type === '3t' && c.balance === 700000));
+  assert.ok(checks.some(c => c.type === '3t1' && c.balance === 200000), 'יתרה מסוף 2025 שעוד פתוחה — 3(ט1)');
+  assert.ok(!RL.taxChecks(db, 2025).some(c => c.type === '3t1'), 'בסוף 2024 עוד לא הייתה יתרה');
+  const ag = RL.saveAgreement(db, { company_id: a, party_id: rami, direction: 'to_party', amount: 5000, date: '2026-06-01' });
+  const html = RL.agreementHtml(db, ag.id);
+  assert.ok(html.includes('6.53%') && html.includes('3(ט1)') && html.includes('רמי דמרי'));
+});
+
+test('חיסכון: תשלום בלי חשבונית, גבייה לפי גיל, ריבית איחור, מנויים', () => {
+  const SV = require('../src/savings');
+  const { db, cid } = setup();
+  const ba = B.createBankAccount(db, cid, { name: 'פועלים', kind: 'bank' });
+  const d = new Date(Date.now() - 20 * 864e5).toISOString().slice(0, 10);
+  const id = Number(db.prepare('INSERT INTO bank_txns(bank_account_id, date, description, amount, hash) VALUES (?,?,?,?,?)').run(ba, d, 'חומרי ניקוי', -11800, 'n1').lastInsertRowid);
+  B.postTxn(db, cid, id, { account_id: L.accountByCode(db, cid, '7030').id, vat_pct: 0 });
+  const ni = SV.paymentsWithoutInvoice(db, cid);
+  assert.strictEqual(ni.list.length, 1); assert.strictEqual(ni.vatLost, 1800);
+  D.createDocument(db, cid, { kind: 'sale_invoice', date: new Date(Date.now() - 50 * 864e5).toISOString().slice(0, 10), contact_name: 'לקוח', net: 1000 });
+  const r = SV.receivables(db, cid);
+  assert.strictEqual(r.list[0].bucket, '46-60');
+  assert.ok(SV.reminderText(db, r.list[0].id).text.includes('פתוחה לתשלום'));
+  const lc = SV.lateCost(1000000, '2026-01-01', 6, '2026-07-01');
+  assert.strictEqual(lc.days, 181); assert.strictEqual(lc.cost, Math.round(1000000 * 0.06 * 181 / 365));
+  for (const [i, m] of ['01', '02', '03', '04'].entries()) db.prepare('INSERT INTO bank_txns(bank_account_id, date, description, amount, hash) VALUES (?,?,?,?,?)').run(ba, `2026-${m}-05`, 'GOOGLE WORKSPACE 1234', -9900, 'g' + i);
+  const bs = SV.bankFeesAndSubs(db);
+  assert.ok(bs.subs.some(s => /GOOGLE/.test(s.name) && s.monthly === 9900));
+});

@@ -76,4 +76,21 @@ async function ask(prompt, maxTokens = 600) {
   return (j.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
 }
 
-module.exports = { enabled, extractInvoice, setKeyGetter, ask, extractAgreement };
+// שאלה עם מסמך מצורף (PDF/תמונה) — למכתבים מרשויות
+async function askWithFile(prompt, buffer, mimeType, maxTokens = 2500) {
+  if (!enabled()) throw L.httpErr(400, 'קריאה אוטומטית לא מופעלת');
+  const content = [];
+  if (buffer) content.push(mimeType === 'application/pdf'
+    ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: buffer.toString('base64') } }
+    : { type: 'image', source: { type: 'base64', media_type: mimeType || 'image/jpeg', data: buffer.toString('base64') } });
+  content.push({ type: 'text', text: prompt });
+  const r = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': keyGetter(), 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({ model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5', max_tokens: maxTokens, messages: [{ role: 'user', content }] })
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw L.httpErr(502, `שגיאה: ${(j.error && j.error.message) || r.status}`);
+  return (j.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
+}
+
+module.exports = { enabled, extractInvoice, setKeyGetter, ask, askWithFile, extractAgreement };

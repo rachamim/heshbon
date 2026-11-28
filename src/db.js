@@ -295,6 +295,41 @@ CREATE TABLE IF NOT EXISTS requests (
   created_at TEXT DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS parties (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'person',   -- person (בעל מניות / קרוב) | company (אחת החברות שלנו) | external (חברה קשורה חיצונית)
+  id_number TEXT,
+  company_id INTEGER REFERENCES companies(id),
+  hints TEXT,                             -- מילים לזיהוי בתנועות בנק (שם, מספר חשבון), מופרדות בפסיק
+  address TEXT,
+  notes TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS holdings (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id),
+  party_id INTEGER NOT NULL REFERENCES parties(id),
+  percent REAL NOT NULL DEFAULT 0,
+  is_controlling INTEGER NOT NULL DEFAULT 0,
+  is_director INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(company_id, party_id)
+);
+CREATE TABLE IF NOT EXISTS loan_agreements (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id),
+  party_id INTEGER NOT NULL REFERENCES parties(id),
+  direction TEXT NOT NULL,                -- to_party (החברה מלווה) | from_party (בעל המניות/החברה הקשורה מלווה לחברה)
+  amount INTEGER NOT NULL,
+  date TEXT NOT NULL,
+  interest_mode TEXT NOT NULL DEFAULT 'section3t', -- section3t | none | fixed
+  interest_rate REAL,
+  linkage TEXT DEFAULT 'none',
+  term_months INTEGER,
+  repayment TEXT,
+  status TEXT NOT NULL DEFAULT 'draft',   -- draft | signed
+  created_at TEXT DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS company_docs (
   id INTEGER PRIMARY KEY,
   company_id INTEGER NOT NULL REFERENCES companies(id),
@@ -403,6 +438,11 @@ function open(file) {
   addE('agreement_summary', 'TEXT');
   const bcols = db.prepare('PRAGMA table_info(bank_accounts)').all().map(c => c.name);
   if (!bcols.includes('provider')) db.exec('ALTER TABLE bank_accounts ADD COLUMN provider TEXT');
+  const accCols = db.prepare('PRAGMA table_info(accounts)').all().map(c => c.name);
+  if (!accCols.includes('party_id')) db.exec('ALTER TABLE accounts ADD COLUMN party_id INTEGER');
+  const docCols = db.prepare('PRAGMA table_info(documents)').all().map(c => c.name);
+  if (!docCols.includes('reminded_at')) db.exec('ALTER TABLE documents ADD COLUMN reminded_at TEXT');
+  if (!docCols.includes('reminders')) db.exec('ALTER TABLE documents ADD COLUMN reminders INTEGER NOT NULL DEFAULT 0');
   require('./taxparams').seed(db);
   return db;
 }
