@@ -448,3 +448,39 @@ test('תיקיית לקוח: הוספה, כפילות ומונחי חיפוש ב
   const t = CD.nameTerms({ name: 'ויקטורי רשת סופרמרקטים בע"מ', tax_id: '513000000', email: 'avi@victory1.co.il' });
   assert.ok(t.includes('ויקטורי')); assert.ok(t.includes('513000000')); assert.ok(t.includes('@victory1.co.il'));
 });
+
+test('מכירות: מועד לפי תנאים, הצעה ← חשבונית, חשבונית חוזרת, קובץ העברות', async () => {
+  const S = require('../src/sales');
+  const { db, cid } = setup(); S.ensure(db);
+  assert.equal(S.dueFromTerms('2026-10-10', 'שוטף+30'), '2026-11-30');
+  assert.equal(S.dueFromTerms('2026-10-10', 'מיידי'), '2026-10-10');
+  assert.equal(S.dueFromTerms('2026-10-10', '45 יום'), '2026-11-24');
+  assert.equal(S.nextRun('2026-01-31', 1, 31), '2026-02-28');
+  // הצעת מחיר ← חשבונית מס
+  const p = S.saveProposal(db, cid, { kind: 'quote', date: '2026-10-01', contact_name: 'ויקטורי', lines: [{ description: 'ניטור', quantity: 2, unit_price: 500 }] });
+  const pr = db.prepare('SELECT * FROM proposals WHERE id = ?').get(p.id);
+  assert.equal(pr.net, 100000); assert.equal(pr.status, 'open');
+  const cv = S.convertProposal(db, D, cid, p.id, 'sale_invoice');
+  const doc = db.prepare('SELECT * FROM documents WHERE id = ?').get(cv.document_id);
+  assert.equal(doc.net, 100000); assert.equal(doc.kind, 'sale_invoice');
+  assert.throws(() => S.convertProposal(db, D, cid, p.id, 'sale_invoice'));
+  // חשבונית חוזרת: מופקת, נשלחת, והתאריך מתקדם
+  const ct = db.prepare("SELECT id FROM contacts WHERE company_id = ? AND name = 'ויקטורי'").get(cid).id;
+  db.prepare("UPDATE contacts SET email = 'a@b.co.il', payment_terms = 'שוטף+30' WHERE id = ?").run(ct);
+  db.prepare(`INSERT INTO recurring_docs(company_id, contact_id, kind, lines, every_months, day_of_month, next_date) VALUES (?,?,?,?,1,5,'2026-10-05')`).run(cid, ct, 'sale_invoice', JSON.stringify([{ description: 'דמי שירות', quantity: 1, unit_price: 1000 }]));
+  const sent = [];
+  const out = await S.runRecurring(db, D, async (to, subj) => { sent.push(to); return { sent: true }; }, 'https://x', '2026-10-06');
+  assert.equal(out.created, 1); assert.equal(sent[0], 'a@b.co.il');
+  assert.equal(db.prepare('SELECT next_date FROM recurring_docs').get().next_date, '2026-11-05');
+  const last = db.prepare("SELECT * FROM documents WHERE kind = 'sale_invoice' ORDER BY id DESC").get();
+  assert.equal(last.due_date, '2026-11-30'); assert.ok(last.sent_at);
+  assert.equal((await S.runRecurring(db, D, async () => ({ sent: true }), 'https://x', '2026-10-06')).created, 0);
+  // תשלום לספק וקובץ העברות
+  const pi = D.createDocument(db, cid, { kind: 'purchase_invoice', date: '2026-10-05', contact_name: 'ספק חומרים', total: 11800 });
+  const pid = typeof pi === 'object' ? pi.id : pi;
+  const list = S.supplierPayments(db, cid, '2026-12-31');
+  assert.equal(list.length, 1); assert.equal(list[0].open, 1180000);
+  const f = S.paymentsFile(db, cid, [pid]);
+  assert.equal(f.count, 1); assert.deepEqual(f.missing, ['ספק חומרים']);
+  assert.ok(db.prepare('SELECT pay_scheduled FROM documents WHERE id = ?').get(pid).pay_scheduled);
+});

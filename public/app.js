@@ -87,6 +87,9 @@ const ROUTES = {
   'sales': ['הכנסות וחשבוניות', (el) => pageDocs(el, 'sale'), '🧾'],
   'expenses': ['הוצאות', (el) => pageDocs(el, 'purchase'), '🛒'],
   'contacts': ['לקוחות וספקים', pageContacts, '📇'],
+  'proposals': ['הצעות מחיר ודרישות תשלום', pageProposals, '📝'],
+  'recurring': ['חשבוניות חוזרות', pageRecurring, '🔁'],
+  'payables': ['תשלומים לספקים', pagePayables, '💸'],
   'bank': ['בנק ואשראי', pageBank, '🏦'],
   'cashflow': ["תזרים וצ'קים", pageCashflow, '💧'],
   'authorities': ['דיווחים לרשויות', pageReportsCenter, '🏛'],
@@ -293,15 +296,18 @@ async function pageDocs(el, side) {
   el.innerHTML = `<div class="row between"><h1>${sale ? 'הכנסות וחשבוניות' : 'הוצאות'} · ${e(company().name)}</h1>
     <div class="row">${sale ? `<button class="primary" data-new="sale_invoice">+ חשבונית מס</button><button data-new="sale_invoice_receipt">+ חשבונית מס קבלה</button><button data-new="sale_receipt">+ קבלה</button><button data-new="sale_credit">+ זיכוי</button>`
       : `<button class="primary big" data-new="purchase_invoice">+ קליטת חשבונית ספק</button><button data-new="purchase_credit">+ זיכוי מספק</button>`}</div></div>
+    <div class="row" style="margin:-4px 0 12px">${sale ? `<a class="btn small" href="#/proposals">📝 הצעות מחיר ודרישות תשלום</a><a class="btn small" href="#/recurring">🔁 חשבוניות חוזרות</a><button class="small" id="salesset">⚙ גבייה, תזכורות ורו"ח</button>`
+      : `<a class="btn small" href="#/payables">💸 תשלומים לספקים</a>`}</div>
     ${open.length ? `<div class="card"><h2>${sale ? 'לקוחות עם יתרה פתוחה' : 'ספקים שעוד לא שולמו'}</h2><div class="row">${open.slice(0, 8).map(o => `<span class="pill ${sale ? 'warn' : 'info'}">${e(o.contact_name || '—')}: ${money(o.open)}</span>`).join('')}</div></div>` : ''}
     <div class="card"><div class="row" style="margin-bottom:10px"><input id="q" placeholder="חיפוש לפי שם, מספר או תיאור" value="${e(q)}" style="width:300px"><button id="qs">חפש</button></div>
     ${docs.length ? `<div class="table-wrap"><table><tr><th>תאריך</th><th>סוג</th><th>מספר</th><th>${sale ? 'לקוח' : 'ספק'}</th><th>תיאור</th><th>לפני מע"מ</th><th>מע"מ</th><th>סה"כ</th><th>מצב</th></tr>
       ${docs.map(d => `<tr class="click" data-id="${d.id}"><td>${fmtDate(d.date)}</td><td>${e(d.kind_label)}</td><td>${e(d.number || '')}</td><td>${e(d.contact_name || '')}</td><td class="small">${e(d.description || '')}</td>
         <td>${money(d.net)}</td><td>${money(d.vat)}</td><td>${money(d.total)}</td>
-        <td>${d.status === 'paid' ? '<span class="pill ok">שולם</span>' : ['sale_invoice', 'purchase_invoice'].includes(d.kind) ? `<span class="pill warn">פתוח ${d.paid_amount ? '(שולם חלקית)' : ''}</span>` : ''}
+        <td>${d.status === 'paid' ? '<span class="pill ok">שולם</span>' : ['sale_invoice', 'purchase_invoice'].includes(d.kind) ? (d.due_date && d.due_date < today() ? `<span class="pill bad">באיחור מ-${fmtDate(d.due_date)}</span>` : `<span class="pill warn">פתוח${d.due_date ? ' עד ' + fmtDate(d.due_date) : ''} ${d.paid_amount ? '(שולם חלקית)' : ''}</span>`) : ''}${d.sent_at ? ' <span title="נשלח ללקוח">📤</span>' : ''}
         ${d.kind.startsWith('sale_invoice') && d.net > 500000 && !d.allocation_number ? '<span class="pill bad">חסר מספר הקצאה?</span>' : ''}${d.file_name ? ' 📎' : ''}</td></tr>`).join('')}</table></div>`
       : `<div class="empty">אין עדיין מסמכים.${sale ? '' : ' לחץ "קליטת חשבונית ספק" כדי להתחיל.'}</div>`}</div>`;
   $$('[data-new]', el).forEach(b => b.onclick = () => (b.dataset.new.startsWith('sale') ? saleDocModal : purchaseDocModal)(b.dataset.new));
+  if ($('#salesset', el)) $('#salesset', el).onclick = salesSettingsModal;
   $$('tr[data-id]', el).forEach(tr => tr.onclick = () => viewDoc(Number(tr.dataset.id)));
   const go = () => { location.hash = `#/${sale ? 'sales' : 'expenses'}?q=${encodeURIComponent($('#q').value)}`; };
   $('#qs').onclick = go; $('#q').onkeydown = (ev) => { if (ev.key === 'Enter') go(); };
@@ -435,11 +441,12 @@ async function viewDoc(id) {
     : `<div class="grid c3"><div class="stat">ספק<b style="direction:rtl">${e(d.contact_name)}</b></div><div class="stat">תאריך<b>${fmtDate(d.date)}</b></div><div class="stat">מספר<b>${e(d.number || '—')}</b></div>
       <div class="stat">לפני מע"מ<b>${money(d.net)}</b></div><div class="stat">מע"מ (${d.vat_deductible_pct}% מקוזז)<b>${money(d.vat)}</b></div><div class="stat">סה"כ<b>${money(d.total)}</b></div></div>
       <p>${e(d.description || '')}</p>${d.file_name ? `<p><a href="${C(`/documents/${d.id}/file`)}" target="_blank">📎 פתח את קובץ החשבונית</a></p>` : ''}`;
-  modal(d.kind_label, body + `<div class="actions no-print">${sale ? '<button class="primary" onclick="window.print()">🖨 הדפסה / PDF</button>' : ''}
+  modal(d.kind_label, body + `<div class="actions no-print">${sale ? '<button class="primary" id="dsend">📤 שלח ללקוח</button><button onclick="window.print()">🖨 הדפסה / PDF</button>' : ''}
     ${d.kind.startsWith('sale_invoice') ? `<button id="alloc" class="${!d.allocation_number && d.net > 500000 ? 'primary' : ''}">🧾 ${d.allocation_number ? 'מספר הקצאה' : 'בקשת מספר הקצאה'}</button>` : ''}
     ${!sale ? '<button class="danger" id="delete">מחק</button>' : ''}<button data-close>סגור</button></div>`, {
     wide: true, onOpen: (m, close) => {
       if ($('#alloc', m)) $('#alloc', m).onclick = () => { close(); allocationModal(d); };
+      if ($('#dsend', m)) $('#dsend', m).onclick = () => { close(); sendModal('documents', d.id); };
       if ($('#delete', m)) $('#delete', m).onclick = async () => { if (!confirm('למחוק את החשבונית ואת הרישום שלה?')) return; try { await del(C(`/documents/${id}`)); close(); render(); } catch (ex) { fail(ex); } };
     }
   });
@@ -1672,6 +1679,9 @@ function contactModal(c) {
     <label class="f">טלפון<input name="phone" dir="ltr" value="${e(c.phone || '')}"></label>
     <label class="f">מייל<input name="email" type="email" dir="ltr" value="${e(c.email || '')}"></label>
     <label class="f full">כתובת<input name="address" value="${e(c.address || '')}"></label>
+    <label class="f">בנק (קוד, לתשלום לספק)<input name="bank_code" inputmode="numeric" dir="ltr" value="${e(c.bank_code || '')}" placeholder="למשל 12"></label>
+    <label class="f">סניף<input name="bank_branch" inputmode="numeric" dir="ltr" value="${e(c.bank_branch || '')}"></label>
+    <label class="f">מספר חשבון<input name="bank_account" inputmode="numeric" dir="ltr" value="${e(c.bank_account || '')}"></label>
     <label class="f full">הערות<input name="notes" value="${e(c.notes || '')}"></label></form>
     ${isNew ? '<p class="muted small">אחרי השמירה אפשר להוסיף לכרטיס הסכמים ומסמכים.</p>' : `<div class="card" style="margin-top:14px"><div class="row between"><h2>📁 הסכמים ומסמכים</h2>
       <div class="row"><button class="small" id="cdfind">🔎 חפש הסכמים במייל</button><label class="btn small">⬆ העלה<input type="file" id="cdup" multiple hidden accept=".pdf,.doc,.docx,.xls,.xlsx,image/*"></label></div></div>
@@ -1734,4 +1744,173 @@ async function contactDocs(m, c) {
     b.disabled = false; b.textContent = '🔎 חפש הסכמים במייל';
   };
   load();
+}
+
+// ---------- שליחה ללקוח: מייל או ווטסאפ ----------
+async function sendModal(table, id) {
+  let m0; try { m0 = await post(C(`/${table}/${id}/share`)); } catch (ex) { return fail(ex); }
+  const wa = (m0.phone || '').replace(/\D/g, '').replace(/^0/, '972');
+  modal('📤 שליחה ללקוח', `<div class="form">
+    <label class="f full">מייל של הלקוח<input id="sto" type="email" dir="ltr" value="${e(m0.email)}" placeholder="name@company.co.il"></label>
+    <label class="f full">נושא<input id="ssub" value="${e(m0.subject)}"></label>
+    <label class="f full">הודעה<textarea id="stext" rows="9">${e(m0.text)}</textarea></label></div>
+    <p class="small muted">הלקוח מקבל קישור לצפייה במסמך, להדפסה ולשמירה כ-PDF${m0.text.includes('לתשלום מהיר') ? ', ולתשלום' : ''}.</p>
+    <div class="actions"><button class="primary" id="ssend">📧 שלח במייל</button>
+      <a class="btn" id="swa" target="_blank" rel="noopener">💬 שלח בווטסאפ</a>
+      <button id="scopy">העתק קישור</button><a class="btn" href="${e(m0.link)}" target="_blank" rel="noopener">צפה כמו הלקוח ↗</a></div>`, {
+    onOpen: (m, close) => {
+      const waHref = () => `https://wa.me/${wa}?text=${encodeURIComponent($('#stext', m).value)}`;
+      $('#swa', m).href = waHref(); $('#stext', m).oninput = () => { $('#swa', m).href = waHref(); };
+      $('#scopy', m).onclick = async () => { try { await navigator.clipboard.writeText(m0.link); toast('הקישור הועתק'); } catch { prompt('העתק:', m0.link); } };
+      $('#ssend', m).onclick = async () => {
+        const to = $('#sto', m).value.trim(); if (!to) return toast('חסר מייל');
+        try { const r = await post(C(`/${table}/${id}/send`), { to, subject: $('#ssub', m).value, text: $('#stext', m).value });
+          if (r.sent) { toast(`נשלח מ-${r.from}`); close(); render(); } else if (r.mailto) { location.href = r.mailto; } } catch (ex) { fail(ex); }
+      };
+    }
+  });
+}
+
+// ---------- הגדרות גבייה, תזכורות, קישור לתשלום ורו"ח ----------
+async function salesSettingsModal() {
+  const s = await api(C('/sales-settings'));
+  const prevMonth = (() => { const d = new Date(); d.setDate(0); return d.toISOString().slice(0, 7); })();
+  modal(`⚙ גבייה, תזכורות ורו"ח · ${e(company().name)}`, `<form id="ssf" class="form">
+    <h3 class="full">תזכורות תשלום אוטומטיות</h3>
+    <label class="chk full"><input type="checkbox" name="reminders" ${s.reminders ? 'checked' : ''}> לשלוח ללקוח תזכורת במייל כשחשבונית עוברת את מועד התשלום</label>
+    <label class="f">כמה ימים אחרי המועד<input name="remind_after" type="number" min="0" value="${s.remind_after}"></label>
+    <label class="f">לחזור כל (ימים)<input name="remind_every" type="number" min="1" value="${s.remind_every}"></label>
+    <label class="f">מקסימום תזכורות<input name="remind_max" type="number" min="1" value="${s.remind_max}"></label>
+    <p class="full small muted">מועד התשלום נקבע לפי תנאי התשלום בכרטיס הלקוח (שוטף+30 וכו'). נשלח רק ללקוח שיש לו מייל בכרטיס. כל תזכורת נרשמת.</p>
+    <h3 class="full">קישור לתשלום</h3>
+    <label class="f full">קישור לתשלום באשראי / ביט / העברה (מופיע בכל חשבונית ותזכורת)<input name="pay_link" dir="ltr" value="${e(s.pay_link)}" placeholder="https://..."></label>
+    <label class="f full">לוגו החברה על המסמך (קישור לתמונה)<input name="logo" dir="ltr" value="${e(s.logo)}" placeholder="https://.../logo.png"></label>
+    <h3 class="full">חבילה חודשית לרואה החשבון</h3>
+    <label class="f full">מייל של רואה החשבון<input name="cpa_email" type="email" dir="ltr" value="${e(s.cpa_email)}"></label>
+    <label class="chk full"><input type="checkbox" name="cpa_auto" ${s.cpa_auto ? 'checked' : ''}> לשלוח אוטומטית ב-2 לכל חודש את החומר של החודש הקודם</label>
+    <p class="full small muted">בחבילה: רשימת כל המסמכים (אקסל), קובץ מבנה אחיד, וקבצי החשבוניות שנקלטו.${s.cpa_last ? ` נשלח לאחרונה: ${e(s.cpa_last)}.` : ''}</p>
+    <div class="row full"><input id="cpm" type="month" value="${prevMonth}"><a class="btn small" id="cpdl">⬇ הורד חבילה</a><button type="button" class="small" id="cpsend">📧 שלח עכשיו לרו"ח</button></div>
+  </form><div class="actions"><button class="primary" id="sssave">שמור</button><button data-close>סגור</button></div>`, {
+    wide: true, onOpen: (m, close) => {
+      const dl = () => { $('#cpdl', m).href = C(`/cpa-package?month=${$('#cpm', m).value}`); }; dl(); $('#cpm', m).onchange = dl;
+      $('#cpsend', m).onclick = async () => { try { const r = await post(C('/cpa-package/send'), { month: $('#cpm', m).value, to: $('[name=cpa_email]', m).value }); if (r.sent) toast('נשלח לרואה החשבון'); else if (r.mailto) toast('אין תיבת מייל מחוברת לשליחה'); } catch (ex) { fail(ex); } };
+      $('#sssave', m).onclick = async () => { const f = $('#ssf', m); const v = formData(f); v.reminders = f.reminders.checked; v.cpa_auto = f.cpa_auto.checked;
+        try { await put(C('/sales-settings'), v); toast('נשמר'); close(); } catch (ex) { fail(ex); } };
+    }
+  });
+}
+
+// ---------- שורות מוצר משותפות ----------
+function linesEditor(m, initial) {
+  const body = $('#plines', m);
+  const recalc = () => { let net = 0; $$('tr', body).forEach(tr => { const q = Number($('[name=lq]', tr).value || 0), p = Number($('[name=lp]', tr).value || 0); $('.lt', tr).textContent = money(Math.round(q * p * 100)); net += q * p; }); const t = $('#ptot', m); if (t) t.textContent = `לפני מע"מ: ${money(Math.round(net * 100))}`; };
+  const add = (l = {}) => { const tr = document.createElement('tr');
+    tr.innerHTML = `<td><input name="ld" value="${e(l.description || '')}"></td><td><input name="lq" type="number" step="0.01" value="${l.quantity || 1}"></td><td><input name="lp" type="number" step="0.01" value="${l.unit_price || ''}"></td><td class="num lt"></td><td><button type="button" class="small x">×</button></td>`;
+    $('.x', tr).onclick = () => { tr.remove(); recalc(); }; body.appendChild(tr); $$('input', tr).forEach(i => i.oninput = recalc); recalc(); };
+  (initial && initial.length ? initial : [{}]).forEach(add);
+  $('#paddl', m).onclick = () => add();
+  return () => $$('tr', body).map(tr => ({ description: $('[name=ld]', tr).value, quantity: Number($('[name=lq]', tr).value || 1), unit_price: Number($('[name=lp]', tr).value || 0) })).filter(l => l.description && l.unit_price);
+}
+const LINES_HTML = `<table class="lines" style="margin-top:12px"><tr><th style="width:55%">פירוט</th><th>כמות</th><th>מחיר ליחידה (לפני מע"מ)</th><th>סה"כ</th><th></th></tr><tbody id="plines"></tbody></table>
+  <div class="row between"><button type="button" class="small" id="paddl">+ שורה</button><span id="ptot" class="small"></span></div>`;
+
+// ---------- הצעות מחיר ודרישות תשלום ----------
+const PSTAT = { open: ['פתוחה', 'warn'], approved: ['אושרה ✓', 'ok'], converted: ['הופקה חשבונית', 'ok'], cancelled: ['בוטלה', ''] };
+async function pageProposals(el) {
+  const list = await api(C('/proposals'));
+  el.innerHTML = `<div class="row between"><h1>הצעות מחיר ודרישות תשלום · ${e(company().name)}</h1><div class="row"><button class="primary" data-pk="quote">+ הצעת מחיר</button><button data-pk="demand">+ דרישת תשלום</button></div></div>
+    <div class="alert info small">הצעת מחיר ודרישת תשלום אינן מסמכי מס ולא נרשמות בספרים. הלקוח מקבל קישור, יכול לאשר הצעה בלחיצה, וכשמאשרים — "הפק חשבונית" הופך אותה לחשבונית מס בלי להקליד שוב.</div>
+    <div class="card">${list.length ? `<div class="table-wrap"><table class="tbl"><tr><th>סוג</th><th>מספר</th><th>תאריך</th><th>לקוח</th><th>סה"כ</th><th>מצב</th><th></th></tr>
+      ${list.map(p => `<tr><td>${p.kind === 'quote' ? 'הצעת מחיר' : 'דרישת תשלום'}</td><td>${e(p.number)}</td><td>${fmtDate(p.date)}</td><td>${e(p.contact_name)}</td><td>${money(p.total)}</td>
+        <td><span class="pill ${PSTAT[p.status][1]}">${PSTAT[p.status][0]}</span>${p.approved_name ? ` <span class="small muted">${e(p.approved_name)}</span>` : ''}${p.sent_at ? ' 📤' : ''}</td>
+        <td class="row">${['open', 'approved'].includes(p.status) ? `<button class="small" data-ps="${p.id}">📤 שלח</button><button class="small primary" data-pc="${p.id}">הפק חשבונית</button><button class="small" data-px="${p.id}">בטל</button>` : ''}${p.document_id ? `<button class="small" data-pd="${p.document_id}">פתח חשבונית</button>` : ''}</td></tr>`).join('')}</table></div>`
+      : '<div class="empty">אין עדיין הצעות.</div>'}</div>`;
+  $$('[data-pk]', el).forEach(b => b.onclick = () => proposalModal(b.dataset.pk));
+  $$('[data-ps]', el).forEach(b => b.onclick = () => sendModal('proposals', Number(b.dataset.ps)));
+  $$('[data-pd]', el).forEach(b => b.onclick = () => viewDoc(Number(b.dataset.pd)));
+  $$('[data-px]', el).forEach(b => b.onclick = async () => { if (!confirm('לבטל?')) return; await post(C(`/proposals/${b.dataset.px}/cancel`)); render(); });
+  $$('[data-pc]', el).forEach(b => b.onclick = () => modal('הפקת חשבונית מההצעה', `<p>איזה מסמך להפיק?</p><div class="actions"><button class="primary" data-k="sale_invoice">חשבונית מס</button><button data-k="sale_invoice_receipt">חשבונית מס קבלה (כבר שולם)</button><button data-close>ביטול</button></div>`, {
+    onOpen: (m, close) => $$('[data-k]', m).forEach(k => k.onclick = async () => { try { const r = await post(C(`/proposals/${b.dataset.pc}/convert`), { kind: k.dataset.k }); close(); toast('החשבונית הופקה'); await render(); viewDoc(r.document_id); } catch (ex) { fail(ex); } }) }));
+}
+async function proposalModal(kind) {
+  const dl = await contactsDatalist('customer');
+  const valid = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
+  modal(kind === 'quote' ? 'הצעת מחיר חדשה' : 'דרישת תשלום חדשה', `<form id="pf">${dl}<div class="form c3">
+    <label class="f">לקוח<input name="contact_name" list="contacts" required autocomplete="off"></label>
+    <label class="f">ח.פ של הלקוח<input name="contact_tax_id"></label>
+    <label class="f">תאריך<input type="date" name="date" value="${today()}" required></label>
+    ${kind === 'quote' ? `<label class="f">בתוקף עד<input type="date" name="valid_until" value="${valid}"></label>` : ''}
+    <label class="chk"><input type="checkbox" name="vat_exempt" value="1"> ללא מע"מ</label>
+    <label class="f full">הערה / תנאים<input name="description" placeholder="למשל: תנאי תשלום שוטף+30, אחריות שנה"></label></div>${LINES_HTML}</form>
+    <div class="actions"><button class="primary" id="psave">שמור ושלח ללקוח</button><button data-close>ביטול</button></div>`, {
+    wide: true, onOpen: (m, close) => {
+      const lines = linesEditor(m);
+      $('#psave', m).onclick = async () => { const f = $('#pf', m); if (!f.reportValidity()) return; const v = formData(f); v.kind = kind; v.vat_exempt = !!f.vat_exempt.checked; v.lines = lines();
+        if (!v.lines.length) return toast('חובה שורה עם מחיר');
+        try { const r = await post(C('/proposals'), v); close(); await render(); sendModal('proposals', r.id); } catch (ex) { fail(ex); } };
+    }
+  });
+}
+
+// ---------- חשבוניות חוזרות ----------
+async function pageRecurring(el) {
+  const list = await api(C('/recurring-invoices'));
+  el.innerHTML = `<div class="row between"><h1>חשבוניות חוזרות · ${e(company().name)}</h1><button class="primary" id="radd">+ חשבונית חוזרת</button></div>
+    <div class="alert info small">לקוח שמשלם כל חודש (או כל כמה חודשים) את אותו סכום — החשבונית מופקת לבד בתאריך שנקבע, ונשלחת ללקוח במייל עם קישור לתשלום.</div>
+    <div class="card">${list.length ? `<div class="table-wrap"><table class="tbl"><tr><th>לקוח</th><th>פירוט</th><th>סכום לפני מע"מ</th><th>תדירות</th><th>ההפקה הבאה</th><th>שליחה</th><th>מצב</th><th></th></tr>
+      ${list.map(r => `<tr><td>${e(r.contact_name || '')}</td><td class="small">${e(r.lines.map(l => l.description).join(', '))}</td><td>${money(Math.round(r.lines.reduce((s, l) => s + l.quantity * l.unit_price, 0) * 100))}</td>
+        <td>${r.every_months === 1 ? 'כל חודש' : `כל ${r.every_months} חודשים`} ב-${r.day_of_month}</td><td>${fmtDate(r.next_date)}</td><td>${r.auto_send ? (r.contact_email ? '📧 אוטומטית' : '<span class="pill warn">אין מייל ללקוח</span>') : 'ידנית'}</td>
+        <td>${r.active ? '<span class="pill ok">פעילה</span>' : '<span class="pill">מושהית</span>'}${r.last_error ? ` <span class="pill bad" title="${e(r.last_error)}">שגיאה</span>` : ''}</td>
+        <td class="row"><button class="small" data-re="${r.id}">ערוך</button><button class="small" data-rt="${r.id}">${r.active ? 'השהה' : 'הפעל'}</button><button class="small danger" data-rd="${r.id}">מחק</button></td></tr>`).join('')}</table></div>`
+      : '<div class="empty">אין עדיין חשבוניות חוזרות.</div>'}</div>`;
+  $('#radd').onclick = () => recurringModal({});
+  $$('[data-re]', el).forEach(b => b.onclick = () => recurringModal(list.find(r => r.id === Number(b.dataset.re))));
+  $$('[data-rt]', el).forEach(b => b.onclick = async () => { await post(C(`/recurring-invoices/${b.dataset.rt}/toggle`)); render(); });
+  $$('[data-rd]', el).forEach(b => b.onclick = async () => { if (!confirm('למחוק את החשבונית החוזרת? (חשבוניות שכבר הופקו נשארות)')) return; await del(C(`/recurring-invoices/${b.dataset.rd}`)); render(); });
+}
+async function recurringModal(r) {
+  const dl = await contactsDatalist('customer');
+  modal(r.id ? 'עריכת חשבונית חוזרת' : 'חשבונית חוזרת חדשה', `<form id="rf">${dl}<div class="form c3">
+    <label class="f">לקוח<input name="contact_name" list="contacts" required autocomplete="off" value="${e(r.contact_name || '')}"></label>
+    <label class="f">סוג<select name="kind"><option value="sale_invoice">חשבונית מס</option><option value="sale_invoice_receipt" ${r.kind === 'sale_invoice_receipt' ? 'selected' : ''}>חשבונית מס קבלה (הוראת קבע)</option></select></label>
+    <label class="f">כל כמה חודשים<select name="every_months">${[1, 2, 3, 6, 12].map(n => `<option value="${n}" ${r.every_months === n ? 'selected' : ''}>${n === 1 ? 'כל חודש' : n === 12 ? 'פעם בשנה' : `כל ${n} חודשים`}</option>`).join('')}</select></label>
+    <label class="f">ההפקה הבאה<input type="date" name="next_date" required value="${r.next_date || today()}"></label>
+    <label class="f">עד תאריך (לא חובה)<input type="date" name="end_date" value="${r.end_date || ''}"></label>
+    <label class="chk"><input type="checkbox" name="auto_send" ${r.auto_send === 0 ? '' : 'checked'}> לשלוח ללקוח במייל</label>
+    <label class="chk"><input type="checkbox" name="vat_exempt" ${r.vat_exempt ? 'checked' : ''}> ללא מע"מ</label>
+    <label class="f full">הערה על החשבונית<input name="description" value="${e(r.description || '')}"></label></div>${LINES_HTML}</form>
+    <div class="actions"><button class="primary" id="rsave">שמור</button><button data-close>ביטול</button></div>`, {
+    wide: true, onOpen: (m, close) => {
+      const lines = linesEditor(m, r.lines);
+      $('#rsave', m).onclick = async () => { const f = $('#rf', m); if (!f.reportValidity()) return; const v = formData(f);
+        Object.assign(v, { id: r.id, lines: lines(), auto_send: f.auto_send.checked, vat_exempt: f.vat_exempt.checked, every_months: Number(v.every_months) });
+        try { await post(C('/recurring-invoices'), v); toast('נשמר'); close(); render(); } catch (ex) { fail(ex); } };
+    }
+  });
+}
+
+// ---------- תשלומים לספקים ----------
+async function pagePayables(el) {
+  const until = qp('u') || new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
+  const list = await api(C(`/supplier-payments?until=${until}`));
+  const tot = list.reduce((s, r) => s + r.open, 0);
+  el.innerHTML = `<div class="row between"><h1>תשלומים לספקים · ${e(company().name)}</h1></div>
+    <div class="alert info small">חשבוניות ספקים פתוחות לפי מועד התשלום (לפי תנאי התשלום בכרטיס הספק). מסמנים מה לשלם, מורידים קובץ העברות ומעלים לאתר הבנק כ"העברה מרוכזת". התשלום נרשם בספרים כשתנועת הבנק משויכת — כמו תמיד.</div>
+    <div class="row" style="margin:10px 0">לשלם עד <input type="date" id="pu" value="${until}"><button class="small" id="pug">הצג</button><span class="muted small">${list.length} חשבוניות · ${money(tot)}</span></div>
+    <div class="card">${list.length ? `<div class="table-wrap"><table class="tbl"><tr><th><input type="checkbox" id="pall"></th><th>ספק</th><th>חשבונית</th><th>תאריך</th><th>לתשלום עד</th><th>תנאים</th><th>סכום פתוח</th><th>חשבון בנק</th><th></th></tr>
+      ${list.map(r => `<tr><td><input type="checkbox" data-pi="${r.id}" ${r.pay_scheduled ? '' : 'checked'}></td><td>${e(r.contact_name || '')}</td><td>${e(r.number || '')}</td><td>${fmtDate(r.date)}</td>
+        <td>${r.due < today() ? `<span class="pill bad">${fmtDate(r.due)}</span>` : fmtDate(r.due)}</td><td class="small">${e(r.payment_terms || '')}</td><td>${money(r.open)}</td>
+        <td dir="ltr" class="small">${r.bank_account ? `${e(r.bank_code || '')}-${e(r.bank_branch || '')}-${e(r.bank_account)}` : `<a data-cb="${r.contact_id}">+ פרטי בנק</a>`}</td>
+        <td>${r.pay_scheduled ? `<span class="pill info">נשלח לתשלום ${fmtDate(r.pay_scheduled)}</span> <a class="small" data-un="${r.id}">בטל</a>` : ''}</td></tr>`).join('')}</table></div>
+      <div class="actions"><button class="primary" id="pfile">⬇ קובץ העברות לבנק (המסומנים)</button></div>` : '<div class="empty">אין חשבוניות ספקים לתשלום עד התאריך הזה.</div>'}</div>`;
+  $('#pug').onclick = () => { location.hash = `#/payables?u=${$('#pu').value}`; };
+  if ($('#pall', el)) $('#pall', el).onchange = (ev) => $$('[data-pi]', el).forEach(x => { x.checked = ev.target.checked; });
+  $$('[data-un]', el).forEach(a => a.onclick = async () => { await post(C('/supplier-payments/unschedule'), { id: Number(a.dataset.un) }); render(); });
+  $$('[data-cb]', el).forEach(a => a.onclick = async () => { const all = await api(C('/contacts')); contactModal(all.find(c => c.id === Number(a.dataset.cb))); });
+  if ($('#pfile', el)) $('#pfile', el).onclick = () => {
+    const ids = $$('[data-pi]', el).filter(x => x.checked).map(x => x.dataset.pi); if (!ids.length) return toast('לא סומן כלום');
+    const miss = list.filter(r => ids.includes(String(r.id)) && !r.bank_account).map(r => r.contact_name);
+    if (miss.length && !confirm(`חסרים פרטי בנק ל: ${miss.join(', ')}. להמשיך בכל זאת?`)) return;
+    location.href = C(`/supplier-payments/file?ids=${ids.join(',')}`); setTimeout(render, 1500);
+  };
 }

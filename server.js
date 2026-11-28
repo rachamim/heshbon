@@ -60,6 +60,13 @@ function createApp(db) {
   const hasUsers = () => !!db.prepare('SELECT 1 FROM users LIMIT 1').get();
   const pub = (u) => u && ({ id: u.id, name: u.name, username: u.username, role: u.role, must_change: !!u.must_change });
 
+  // קישור צפייה ללקוח (בלי כניסה) — מסמך ממוחשב / הצעת מחיר עם אישור
+  app.get('/d/:token', (req, res) => { const S2 = require('./src/sales'); const html = /^[a-f0-9]{32}$/.test(req.params.token) ? S2.shareHtml(db, req.params.token) : null; if (!html) return res.status(404).send('המסמך לא נמצא'); res.type('html').send(html); });
+  app.post('/d/:token/approve', express.urlencoded({ extended: false }), (req, res) => {
+    const p = db.prepare(`SELECT id, company_id FROM proposals WHERE share_token = ? AND kind = 'quote' AND status = 'open'`).get(req.params.token);
+    if (p) { db.prepare(`UPDATE proposals SET status = 'approved', approved_at = datetime('now'), approved_name = ? WHERE id = ?`).run(String(req.body.name || '').slice(0, 80), p.id); DB.audit(db, p.company_id, 'proposal.approved', { id: p.id, name: req.body.name }); }
+    res.redirect(`/d/${req.params.token}`);
+  });
   app.get('/api/session', (req, res) => { const u = userOf(req); res.json({ authed: !!u, user: pub(u), needsSetup: !hasUsers(), cloud: CLOUD }); });
 
   // שחזור מסד נתונים מלא (העברה לענן / שחזור גיבוי) — רק עם מפתח סודי שמוגדר בשרת
@@ -237,8 +244,8 @@ function createApp(db) {
     const b = req.body; if (!b.name) throw L.httpErr(400, 'חסר שם');
     const ex = b.tax_id ? db.prepare('SELECT id FROM contacts WHERE company_id = ? AND tax_id = ?').get(cid(req), b.tax_id) : null;
     if (ex) throw L.httpErr(400, 'כבר קיים כרטיס עם הח.פ הזה');
-    const r = db.prepare('INSERT INTO contacts(company_id, kind, name, tax_id, email, phone, address, default_account_id, payment_terms, contact_person, notes, source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(cid(req), b.kind || 'customer', b.name, b.tax_id || null, b.email || null, b.phone || null, b.address || null, b.default_account_id || null, b.payment_terms || null, b.contact_person || null, b.notes || null, b.source || null);
+    const r = db.prepare('INSERT INTO contacts(company_id, kind, name, tax_id, email, phone, address, default_account_id, payment_terms, contact_person, notes, source, bank_code, bank_branch, bank_account) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(cid(req), b.kind || 'customer', b.name, b.tax_id || null, b.email || null, b.phone || null, b.address || null, b.default_account_id || null, b.payment_terms || null, b.contact_person || null, b.notes || null, b.source || null, b.bank_code || null, b.bank_branch || null, b.bank_account || null);
     return { id: Number(r.lastInsertRowid) };
   }));
   // ---------- תיקיית מסמכים לכל לקוח/ספק (הסכמים, הצעות מחיר, תנאים) ----------
@@ -275,8 +282,8 @@ function createApp(db) {
     db.prepare('DELETE FROM contacts WHERE id = ? AND company_id = ?').run(req.params.id, cid(req)); return { ok: true };
   }));
   app.put('/api/c/:cid/contacts/:id', h((req) => {
-    const b = req.body; db.prepare('UPDATE contacts SET kind=?, name=?, tax_id=?, email=?, phone=?, address=?, default_account_id=?, payment_terms=?, contact_person=?, notes=? WHERE id=? AND company_id=?')
-      .run(b.kind, b.name, b.tax_id || null, b.email || null, b.phone || null, b.address || null, b.default_account_id || null, b.payment_terms || null, b.contact_person || null, b.notes || null, req.params.id, cid(req));
+    const b = req.body; db.prepare('UPDATE contacts SET kind=?, name=?, tax_id=?, email=?, phone=?, address=?, default_account_id=?, payment_terms=?, contact_person=?, notes=?, bank_code=?, bank_branch=?, bank_account=? WHERE id=? AND company_id=?')
+      .run(b.kind, b.name, b.tax_id || null, b.email || null, b.phone || null, b.address || null, b.default_account_id || null, b.payment_terms || null, b.contact_person || null, b.notes || null, b.bank_code || null, b.bank_branch || null, b.bank_account || null, req.params.id, cid(req));
     return { ok: true };
   }));
 
@@ -380,15 +387,87 @@ function createApp(db) {
   app.get('/api/savings', h(() => ({ costs: SV.companyCosts(db), bank: SV.bankFeesAndSubs(db), lateRate: Number(getSetting('late_interest_rate') || 6) })));
   app.get('/api/c/:cid/savings', h((req) => ({ noInvoice: SV.paymentsWithoutInvoice(db, cid(req)), receivables: SV.receivables(db, cid(req)) })));
   app.put('/api/savings/late-rate', h((req) => { setSetting('late_interest_rate', String(Number(req.body.rate) || 6)); return { ok: true }; }));
-  const smtpSend = async (to, subject, text) => {
+  const smtpSend = async (to, subject, text, attachments) => {
     const conn = db.prepare(`SELECT * FROM connections WHERE type = 'imap' ORDER BY active DESC, id LIMIT 1`).get();
     if (!conn) return { sent: false, mailto: `mailto:${encodeURIComponent(to || '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}` };
     const cfg = MAIL.cfgOf(conn);
     const smtpHost = { 'imap.gmail.com': 'smtp.gmail.com', 'outlook.office365.com': 'smtp.office365.com' }[cfg.host] || cfg.host.replace(/^imap\./, 'smtp.');
     const port = smtpHost === 'smtp.office365.com' ? 587 : 465;
-    await require('nodemailer').createTransport({ host: smtpHost, port, secure: port === 465, auth: { user: cfg.user, pass: cfg.pass } }).sendMail({ from: cfg.user, to, subject, text });
+    await require('nodemailer').createTransport({ host: smtpHost, port, secure: port === 465, auth: { user: cfg.user, pass: cfg.pass } }).sendMail({ from: cfg.user, to, subject, text, attachments });
     return { sent: true, from: cfg.user };
   };
+  // ---------- מכירות וגבייה: קישור ללקוח, שליחה, תזכורות, חוזרת, הצעות מחיר, ספקים, רו"ח ----------
+  const S = require('./src/sales'); S.ensure(db);
+  const baseOf = (req) => { const b = process.env.PUBLIC_URL || `${req.headers['x-forwarded-proto'] || req.protocol}://${req.headers['x-forwarded-host'] || req.get('host')}`; if (getSetting('public_base') !== b) setSetting('public_base', b); return b; };
+  const baseStored = () => process.env.PUBLIC_URL || getSetting('public_base') || '';
+  app.get('/api/c/:cid/sales-settings', h((req) => S.companySettings(db, cid(req))));
+  app.put('/api/c/:cid/sales-settings', h((req) => S.saveCompanySettings(db, cid(req), req.body)));
+  const docMsg = (req, table, id) => {
+    const d = db.prepare(`SELECT * FROM ${table} WHERE id = ? AND company_id = ?`).get(id, cid(req)); if (!d) throw L.httpErr(404, 'לא נמצא');
+    const t = S.shareToken(db, table, id);
+    const c = d.contact_id ? db.prepare('SELECT email, phone FROM contacts WHERE id = ?').get(d.contact_id) : null;
+    return { ...S.sendText(db, { ...d, share_token: t }, baseOf(req)), email: c && c.email || '', phone: c && c.phone || '' };
+  };
+  app.post('/api/c/:cid/documents/:id/share', h((req) => docMsg(req, 'documents', Number(req.params.id))));
+  app.post('/api/c/:cid/proposals/:id/share', h((req) => docMsg(req, 'proposals', Number(req.params.id))));
+  const sendDoc = (table) => h(async (req) => {
+    const b = req.body; if (!b.to) throw L.httpErr(400, 'חסרה כתובת מייל');
+    const m = docMsg(req, table, Number(req.params.id)); // גם בודק שהמסמך שייך לחברה
+    const r = await smtpSend(b.to, b.subject || m.subject, b.text || m.text);
+    if (r.sent) {
+      db.prepare(`UPDATE ${table} SET sent_at = datetime('now') WHERE id = ? AND company_id = ?`).run(req.params.id, cid(req));
+      const d = db.prepare(`SELECT contact_id FROM ${table} WHERE id = ?`).get(req.params.id);
+      if (d && d.contact_id) db.prepare('UPDATE contacts SET email = COALESCE(email, ?) WHERE id = ?').run(b.to, d.contact_id);
+    }
+    return r;
+  });
+  app.post('/api/c/:cid/documents/:id/send', sendDoc('documents'));
+  app.post('/api/c/:cid/proposals/:id/send', sendDoc('proposals'));
+  // הצעות מחיר ודרישות תשלום
+  app.get('/api/c/:cid/proposals', h((req) => db.prepare(`SELECT id, kind, number, date, valid_until, contact_name, total, status, approved_at, approved_name, document_id, sent_at FROM proposals WHERE company_id = ? ORDER BY id DESC LIMIT 300`).all(cid(req))));
+  app.post('/api/c/:cid/proposals', h((req) => S.saveProposal(db, cid(req), req.body)));
+  app.post('/api/c/:cid/proposals/:id/convert', h((req) => S.convertProposal(db, D, cid(req), Number(req.params.id), req.body.kind === 'sale_invoice_receipt' ? 'sale_invoice_receipt' : 'sale_invoice')));
+  app.post('/api/c/:cid/proposals/:id/cancel', h((req) => { db.prepare(`UPDATE proposals SET status = 'cancelled' WHERE id = ? AND company_id = ? AND status = 'open'`).run(req.params.id, cid(req)); return { ok: true }; }));
+  // חשבונית חוזרת
+  app.get('/api/c/:cid/recurring-invoices', h((req) => db.prepare(`SELECT r.*, c.name AS contact_name, c.email AS contact_email FROM recurring_docs r LEFT JOIN contacts c ON c.id = r.contact_id WHERE r.company_id = ? ORDER BY r.active DESC, r.next_date`).all(cid(req)).map(r => ({ ...r, lines: JSON.parse(r.lines || '[]') }))));
+  app.post('/api/c/:cid/recurring-invoices', h((req) => {
+    const b = req.body; const c = cid(req);
+    let ct = b.contact_id ? db.prepare('SELECT id FROM contacts WHERE id = ? AND company_id = ?').get(b.contact_id, c) : db.prepare('SELECT id FROM contacts WHERE company_id = ? AND name = ?').get(c, String(b.contact_name || '').trim());
+    if (!ct) { if (!b.contact_name) throw L.httpErr(400, 'חובה לקוח'); ct = { id: Number(db.prepare(`INSERT INTO contacts(company_id, kind, name, tax_id) VALUES (?, 'customer', ?, ?)`).run(c, b.contact_name.trim(), b.contact_tax_id || null).lastInsertRowid) }; }
+    const lines = (b.lines || []).filter(l => l.description && Number(l.unit_price) > 0); if (!lines.length) throw L.httpErr(400, 'חובה שורה עם סכום');
+    if (!b.next_date) throw L.httpErr(400, 'חובה תאריך הפקה ראשון');
+    const vals = [ct.id, b.kind === 'sale_invoice_receipt' ? 'sale_invoice_receipt' : 'sale_invoice', b.description || null, JSON.stringify(lines), b.vat_exempt ? 1 : 0, Number(b.every_months || 1), Number(b.day_of_month || Number(b.next_date.slice(8, 10))), b.next_date, b.end_date || null, b.auto_send === false || b.auto_send === '0' ? 0 : 1];
+    if (b.id) { db.prepare(`UPDATE recurring_docs SET contact_id=?, kind=?, description=?, lines=?, vat_exempt=?, every_months=?, day_of_month=?, next_date=?, end_date=?, auto_send=? WHERE id = ? AND company_id = ?`).run(...vals, b.id, c); return { id: b.id }; }
+    return { id: Number(db.prepare(`INSERT INTO recurring_docs(contact_id, kind, description, lines, vat_exempt, every_months, day_of_month, next_date, end_date, auto_send, company_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(...vals, c).lastInsertRowid) };
+  }));
+  app.post('/api/c/:cid/recurring-invoices/:id/toggle', h((req) => { db.prepare('UPDATE recurring_docs SET active = 1 - active WHERE id = ? AND company_id = ?').run(req.params.id, cid(req)); return { ok: true }; }));
+  app.delete('/api/c/:cid/recurring-invoices/:id', h((req) => { db.prepare('DELETE FROM recurring_docs WHERE id = ? AND company_id = ?').run(req.params.id, cid(req)); return { ok: true }; }));
+  // תשלומים לספקים
+  app.get('/api/c/:cid/supplier-payments', h((req) => S.supplierPayments(db, cid(req), req.query.until || null)));
+  app.get('/api/c/:cid/supplier-payments/file', (req, res) => {
+    try {
+      const ids = String(req.query.ids || '').split(',').map(Number).filter(Boolean); if (!ids.length) throw L.httpErr(400, 'לא נבחרו חשבוניות');
+      const f = S.paymentsFile(db, cid(req), ids);
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="${f.name}"`); res.end(f.buffer);
+    } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+  });
+  app.post('/api/c/:cid/supplier-payments/unschedule', h((req) => { db.prepare('UPDATE documents SET pay_scheduled = NULL WHERE id = ? AND company_id = ?').run(req.body.id, cid(req)); return { ok: true }; }));
+  // חבילה לרואה החשבון
+  app.get('/api/c/:cid/cpa-package', (req, res) => {
+    try { const p = S.cpaPackage(db, X, FILES, cid(req), String(req.query.month || '').slice(0, 7));
+      res.setHeader('Content-Type', 'application/zip'); res.setHeader('Content-Disposition', `attachment; filename="${p.name}"`); res.end(p.zip);
+    } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+  });
+  app.post('/api/c/:cid/cpa-package/send', h(async (req) => {
+    const s = S.companySettings(db, cid(req)); const to = req.body.to || s.cpa_email; if (!to) throw L.httpErr(400, 'חסר מייל של רואה החשבון');
+    const month = String(req.body.month || '').slice(0, 7); const p = S.cpaPackage(db, X, FILES, cid(req), month);
+    return smtpSend(to, `${p.company} — חומר לחודש ${month}`, `שלום,\n\nמצורף החומר של ${p.company} לחודש ${month}: רשימת ${p.docs} מסמכים (אקסל), קובץ מבנה אחיד, ו-${p.files} קבצי חשבוניות.\n\nבברכה`, [{ filename: p.name, content: p.zip }]);
+  }));
+  // הרצה ידנית של המשימות האוטומטיות (מנהל)
+  app.post('/api/sales/run-now', h(async (req) => { adminOnly(req); const b = baseOf(req); return { reminders: await S.runReminders(db, smtpSend, b), recurring: await S.runRecurring(db, D, smtpSend, b), cpa: await S.runCpaAuto(db, X, FILES, smtpSend) }; }));
+  app.salesDaily = async () => { const b = baseStored(); if (!b) return; try { await S.runRecurring(db, D, smtpSend, b); } catch { } try { await S.runReminders(db, smtpSend, b); } catch { } try { await S.runCpaAuto(db, X, FILES, smtpSend); } catch { } };
+
   app.get('/api/documents/:id/reminder', h((req) => SV.reminderText(db, Number(req.params.id))));
   // נשלח רק בלחיצה של אדם, לכתובת שהוא אישר
   app.post('/api/documents/:id/reminder', h(async (req) => {
@@ -568,6 +647,9 @@ function createApp(db) {
       try { await IN.extractPending(db, FILES, AI); } catch { }
     };
     setTimeout(tick, 15000); setInterval(tick, 10 * 60 * 1000);
+    // משימות יומיות: חשבוניות חוזרות, תזכורות תשלום, חבילה לרו"ח — פעם ביום ב-08:00 לפי שעון ישראל
+    let lastDay = null;
+    setInterval(() => { const now = new Date(Date.now() + 2 * 3600e3); const day = now.toISOString().slice(0, 10); if (now.getUTCHours() >= 8 && day !== lastDay) { lastDay = day; app.salesDaily(); } }, 15 * 60 * 1000);
     // תיקיית הקליטה נבדקת כל 2 דקות
     const ftick = () => { try { const r = FOLD.scan(db, FILES); if (r.documents) IN.extractPending(db, FILES, AI).catch(() => { }); } catch { } };
     if (process.env.HESHBON_BASE) { setTimeout(ftick, 5000); setInterval(ftick, 2 * 60 * 1000); }
@@ -610,7 +692,9 @@ function createApp(db) {
       fs.writeFileSync(path.join(FILES, safe), req.file.buffer);
       body.file_name = safe;
     }
-    return D.createDocument(db, c, body);
+    const r = D.createDocument(db, c, body);
+    try { S.fillDueDate(db, r.id); } catch { }
+    return r;
   }));
   app.put('/api/c/:cid/documents/:id/allocation', h((req) => {
     db.prepare('UPDATE documents SET allocation_number = ? WHERE id = ? AND company_id = ?').run(req.body.allocation_number || null, req.params.id, cid(req)); return { ok: true };
