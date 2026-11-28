@@ -527,10 +527,15 @@ function createApp(db) {
 
   // ---------- עובדים ושכר ----------
   const empFields = ['name', 'id_number', 'start_date', 'end_date', 'position', 'base_salary', 'credit_points', 'pension_employee_pct', 'pension_employer_pct',
-    'severance_pct', 'study_employee_pct', 'study_employer_pct', 'car_value', 'bank_details', 'active', 'notes'];
+    'severance_pct', 'study_employee_pct', 'study_employer_pct', 'car_value', 'bank_details', 'active', 'notes',
+    'pay_type', 'hourly_rate', 'hours_per_month', 'travel_monthly', 'other_allowances', 'vacation_days', 'recuperation_days', 'pension_fund', 'study_fund'];
   const empRow = (b) => {
     const o = {}; for (const f of empFields) o[f] = b[f] ?? null;
     o.base_salary = L.toAg(b.base_salary); o.car_value = L.toAg(b.car_value);
+    o.hourly_rate = L.toAg(b.hourly_rate); o.travel_monthly = L.toAg(b.travel_monthly); o.other_allowances = L.toAg(b.other_allowances);
+    o.pay_type = b.pay_type === 'hourly' ? 'hourly' : 'monthly';
+    o.hours_per_month = b.hours_per_month === undefined || b.hours_per_month === '' || b.hours_per_month === null ? 182 : Number(b.hours_per_month);
+    o.vacation_days = Number(b.vacation_days || 0); o.recuperation_days = Number(b.recuperation_days || 0);
     const DEF = { credit_points: 2.25, pension_employee_pct: 6, pension_employer_pct: 6.5, severance_pct: 6, study_employee_pct: 0, study_employer_pct: 0 };
     for (const f of Object.keys(DEF)) o[f] = b[f] === undefined || b[f] === null || b[f] === '' ? DEF[f] : Number(b[f]);
     o.active = b.active === false || b.active === 0 ? 0 : 1; return o;
@@ -546,6 +551,27 @@ function createApp(db) {
     db.prepare(`UPDATE employees SET ${empFields.map(f => `${f} = @${f}`).join(',')} WHERE id = @id AND company_id = @cid`).run({ ...o, id: Number(req.params.id), cid: cid(req) });
     return { ok: true };
   }));
+  // העלאת הסכם העסקה: נשמר, והתנאים נקראים אוטומטית (אם יש מפתח AI) — המשתמש מאשר לפני שמחילים
+  app.post('/api/c/:cid/employees/:id/agreement', upload.single('file'), h(async (req) => {
+    const c = cid(req); const emp = db.prepare('SELECT * FROM employees WHERE id = ? AND company_id = ?').get(req.params.id, c);
+    if (!emp) throw L.httpErr(404, 'עובד לא נמצא'); if (!req.file) throw L.httpErr(400, 'לא נבחר קובץ');
+    const safe = `agreement-${c}-${emp.id}-${Date.now()}${path.extname(Buffer.from(req.file.originalname, 'latin1').toString('utf8')).slice(0, 8).toLowerCase()}`;
+    fs.writeFileSync(path.join(FILES, safe), req.file.buffer);
+    db.prepare('UPDATE employees SET agreement_file = ? WHERE id = ?').run(safe, emp.id);
+    DB.audit(db, c, 'employee.agreement', { employee: emp.name });
+    if (!AI.enabled()) return { saved: true, terms: null };
+    const terms = await AI.extractAgreement(req.file.buffer, req.file.mimetype);
+    if (terms && terms.summary) db.prepare('UPDATE employees SET agreement_summary = ? WHERE id = ?').run(terms.summary, emp.id);
+    return { saved: true, terms };
+  }));
+  app.get('/api/c/:cid/employees/:id/agreement', (req, res) => {
+    try { const e = db.prepare('SELECT agreement_file FROM employees WHERE id = ? AND company_id = ?').get(req.params.id, cid(req));
+      if (!e || !e.agreement_file) return res.status(404).send('אין הסכם'); res.sendFile(path.join(FILES, path.basename(e.agreement_file))); }
+    catch (e) { res.status(e.status || 500).send(e.message); }
+  });
+  // הפקדות לקופות לחודש: לפי קופה
+  app.get('/api/c/:cid/pension/:period', h((req) => P.pensionReport(db, cid(req), req.params.period)));
+
   app.get('/api/c/:cid/payroll/:period', h((req) => P.getRun(db, cid(req), req.params.period) || { period: req.params.period, status: 'none', slips: [] }));
   app.post('/api/c/:cid/payroll/:period/prepare', h((req) => P.prepareRun(db, cid(req), req.params.period, req.body.overrides || {})));
   app.post('/api/c/:cid/payroll/:period/post', h((req) => P.postRun(db, cid(req), req.params.period)));

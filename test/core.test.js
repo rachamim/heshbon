@@ -309,3 +309,19 @@ test('מעבר מסיסמה אחת למשתמש מנהל', () => {
   const u = db.prepare('SELECT * FROM users').all();
   assert.strictEqual(u.length, 1); assert.strictEqual(u[0].username, 'admin'); assert.strictEqual(u[0].pw_hash, 'def'); assert.strictEqual(u[0].role, 'admin');
 });
+
+test('עובד שעתי עם נסיעות, והפקדות לפי קופה', () => {
+  const { db, cid } = setup();
+  db.prepare(`INSERT INTO employees(company_id, name, pay_type, hourly_rate, hours_per_month, travel_monthly, base_salary, pension_employee_pct, pension_employer_pct, severance_pct, pension_fund, active) VALUES (?,?,?,?,?,?,?,?,?,?,?,1)`)
+    .run(cid, 'שעתי', 'hourly', 5000, 100, 30000, 0, 6, 6.5, 6, 'מגדל מקפת');
+  const run = P.prepareRun(db, cid, '2026-03', {});
+  const d = run.slips[0].data;
+  assert.strictEqual(d.base, 500000, '50 ₪ × 100 שעות');
+  assert.strictEqual(d.gross, 530000, 'כולל 300 ₪ נסיעות');
+  assert.strictEqual(d.pensionEmployee, 30000, 'פנסיה רק על הבסיס');
+  const run2 = P.prepareRun(db, cid, '2026-03', { [run.slips[0].employee_id]: { hours: 120 } });
+  assert.strictEqual(run2.slips[0].data.base, 600000);
+  const p = P.pensionReport(db, cid, '2026-03');
+  assert.strictEqual(p.funds[0].name, 'מגדל מקפת');
+  assert.strictEqual(p.funds[0].total, 36000 + 39000 + 36000);
+});

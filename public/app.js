@@ -563,39 +563,62 @@ async function pagePayroll(el) {
   const t = run.totals;
   el.innerHTML = `<div class="row between"><h1>שכר ועובדים · ${e(company().name)}</h1><button id="adde">+ עובד</button></div>
     <div class="card"><h2>עובדים</h2>${emps.length ? `<table><tr><th>שם</th><th>ת.ז</th><th>תפקיד</th><th>ברוטו</th><th>נקודות זיכוי</th><th>פנסיה עובד/מעסיק/פיצויים</th><th>שווי רכב</th><th></th></tr>
-      ${emps.map(x => `<tr class="click" data-e="${x.id}"><td>${e(x.name)} ${x.active ? '' : '<span class="pill">לא פעיל</span>'}</td><td>${e(x.id_number || '')}</td><td>${e(x.position || '')}</td><td>${money(x.base_salary)}</td><td>${x.credit_points}</td><td>${x.pension_employee_pct}% / ${x.pension_employer_pct}% / ${x.severance_pct}%</td><td>${x.car_value ? money(x.car_value) : ''}</td><td><a>עריכה</a></td></tr>`).join('')}</table>`
+      ${emps.map(x => `<tr class="click" data-e="${x.id}"><td>${e(x.name)} ${x.active ? '' : '<span class="pill">לא פעיל</span>'}</td><td>${e(x.id_number || '')}</td><td>${e(x.position || '')}</td><td>${x.pay_type === 'hourly' ? `${money(x.hourly_rate)} לשעה` : money(x.base_salary)}${x.agreement_file ? ' 📄' : ''}</td><td>${x.credit_points}</td><td>${x.pension_employee_pct}% / ${x.pension_employer_pct}% / ${x.severance_pct}%</td><td>${x.car_value ? money(x.car_value) : ''}</td><td><a>עריכה</a></td></tr>`).join('')}</table>`
       : '<div class="empty">אין עובדים. הוסף עובד כדי להפיק תלושים ודוח 102.</div>'}</div>
     <div class="card"><div class="row between"><h2>משכורות לחודש</h2><div class="row"><input type="month" id="per" value="${period}">
       ${run.status === 'posted' ? '<span class="pill ok">נרשם בהנהלת החשבונות</span><button id="unpost">בטל רישום</button>' : `<button class="primary" id="prep">${run.status === 'none' ? 'חשב שכר' : 'חשב מחדש'}</button>${run.status === 'draft' ? '<button class="primary" id="postr">✓ אשר ורשום</button>' : ''}`}</div></div>
-      ${run.slips && run.slips.length ? `<div class="table-wrap"><table><tr><th>עובד</th><th>ברוטו</th><th>תוספות</th><th>מס הכנסה</th><th>ב"ל + בריאות</th><th>פנסיה עובד</th><th>ניכויים אחרים</th><th>נטו</th><th>עלות מעסיק</th><th></th></tr>
-        ${run.slips.map(s => `<tr data-s="${s.employee_id}"><td>${e(s.name)}</td><td>${money(s.data.gross)}</td>
+      ${run.slips && run.slips.length ? `<div class="table-wrap"><table><tr><th>עובד</th><th>שעות</th><th>ברוטו</th><th>תוספות</th><th>מס הכנסה</th><th>ב"ל + בריאות</th><th>פנסיה עובד</th><th>ניכויים אחרים</th><th>נטו</th><th>עלות מעסיק</th><th></th></tr>
+        ${run.slips.map(s => `<tr data-s="${s.employee_id}"><td>${e(s.name)}</td>
+          <td>${s.data.hours != null ? (run.status === 'draft' ? `<input class="ov-hr num" type="number" step="0.5" style="width:70px" value="${(s.data.overrides && s.data.overrides.hours) || s.data.hours}">` : s.data.hours) : '—'}</td><td>${money(s.data.gross)}</td>
           <td>${run.status === 'draft' ? `<input class="ov-ex num" type="number" step="0.01" style="width:90px" value="${(s.data.overrides && s.data.overrides.extras) || ''}" placeholder="0">` : money(s.data.extras)}</td>
           <td>${money(s.data.incomeTax)}</td><td>${money(s.data.niEmployee + s.data.healthEmployee)}</td><td>${money(s.data.pensionEmployee + s.data.studyEmployee)}</td>
           <td>${run.status === 'draft' ? `<input class="ov-de num" type="number" step="0.01" style="width:90px" value="${(s.data.overrides && s.data.overrides.deductionsOther) || ''}" placeholder="0">` : money(s.data.deductionsOther)}</td>
           <td><b>${money(s.data.net)}</b></td><td>${money(s.data.employerCost)}</td><td><button class="small" data-slip="${s.employee_id}">תלוש</button></td></tr>`).join('')}
-        <tr class="total"><td>סה"כ (${t.employees})</td><td>${money(t.gross)}</td><td></td><td>${money(t.incomeTax)}</td><td>${money(t.niEmployee + t.healthEmployee)}</td><td>${money(t.pensionEmployee + t.studyEmployee)}</td><td>${money(t.deductionsOther)}</td><td>${money(t.net)}</td><td>${money(t.employerCost)}</td><td></td></tr></table></div>
-        ${run.status === 'draft' ? '<p class="hint">שעות נוספות, בונוס או ניכוי חד-פעמי? הקלד בעמודות ולחץ "חשב מחדש".</p>' : ''}
+        <tr class="total"><td>סה"כ (${t.employees})</td><td></td><td>${money(t.gross)}</td><td></td><td>${money(t.incomeTax)}</td><td>${money(t.niEmployee + t.healthEmployee)}</td><td>${money(t.pensionEmployee + t.studyEmployee)}</td><td>${money(t.deductionsOther)}</td><td>${money(t.net)}</td><td>${money(t.employerCost)}</td><td></td></tr></table></div>
+        ${run.status === 'draft' ? '<p class="hint">עובד שעתי — עדכן את השעות בחודש. שעות נוספות, בונוס או ניכוי חד-פעמי — הקלד בעמודות ולחץ "חשב מחדש".</p>' : ''}
         <div class="card" style="margin-top:14px;background:#fafbfc"><h2>דוח 102 לחודש ${e(period)} — מה מדווחים ומשלמים עד ה־15 בחודש הבא</h2>
           <div class="vatbox"><div class="cell"><div class="l">מספר עובדים</div><div class="v">${t.employees}</div></div><div class="cell"><div class="l">סה"כ שכר ברוטו</div><div class="v">${money(t.gross, { plain: true })}</div></div><div class="cell"><div class="l">מס הכנסה שנוכה</div><div class="v">${money(t.incomeTax, { plain: true })}</div></div>
           <div class="cell"><div class="l">ביטוח לאומי + בריאות עובד</div><div class="v">${money(t.niEmployee + t.healthEmployee, { plain: true })}</div></div><div class="cell"><div class="l">ביטוח לאומי מעסיק</div><div class="v">${money(t.niEmployer, { plain: true })}</div></div><div class="cell main"><div class="l">סה"כ תשלום לרשויות</div><div class="v">${money(t.incomeTax + t.niTotal, { plain: true })} ₪</div></div></div>
-          <p class="small muted">להעברה לקופות הפנסיה: ${money(t.pensionEmployee + t.pensionEmployer + t.severance + t.studyEmployee + t.studyEmployer)} · נטו להעברה לעובדים: ${money(t.net)}</p></div>`
+          <p class="small muted">נטו להעברה לעובדים: ${money(t.net)}</p></div>
+        <div class="card" id="pens" style="margin-top:14px;background:#fafbfc"><h2>הפקדות לקופות הפנסיה וההשתלמות — ${e(period)}</h2><div class="muted">טוען…</div></div>`
       : '<div class="empty">לחץ "חשב שכר" כדי להכין את התלושים לחודש הזה.</div>'}</div>
     <div class="alert info small">החישוב לפי מדרגות המס, נקודות הזיכוי ושיעורי הביטוח הלאומי של השנה (מסך הגדרות ← פרמטרי מס). מקרים מיוחדים — תיאום מס, עובד מעל גיל פרישה, תושב חוץ, שכר מינימום שעתי — מזינים דרך נקודות הזיכוי או בדיקה מול חשב שכר בחודש הראשון.</div>`;
   $('#per').onchange = (ev) => { location.hash = `#/payroll?p=${ev.target.value}`; };
   $('#adde').onclick = () => employeeModal({});
   $$('tr[data-e]', el).forEach(tr => tr.onclick = () => employeeModal(emps.find(x => x.id == tr.dataset.e)));
-  const overrides = () => Object.fromEntries($$('tr[data-s]', el).map(tr => [tr.dataset.s, { extras: $('.ov-ex', tr) ? $('.ov-ex', tr).value : 0, deductionsOther: $('.ov-de', tr) ? $('.ov-de', tr).value : 0 }]));
+  const overrides = () => Object.fromEntries($$('tr[data-s]', el).map(tr => [tr.dataset.s, { extras: $('.ov-ex', tr) ? $('.ov-ex', tr).value : 0, deductionsOther: $('.ov-de', tr) ? $('.ov-de', tr).value : 0, hours: $('.ov-hr', tr) ? $('.ov-hr', tr).value : undefined }]));
   if ($('#prep')) $('#prep').onclick = async () => { try { await post(C(`/payroll/${period}/prepare`), { overrides: overrides() }); render(); } catch (ex) { fail(ex); } };
   if ($('#postr')) $('#postr').onclick = async () => { if (!confirm('לאשר ולרשום את השכר בהנהלת החשבונות?')) return; try { await post(C(`/payroll/${period}/prepare`), { overrides: overrides() }); await post(C(`/payroll/${period}/post`)); toast('השכר נרשם. נוסף דיווח 102 ללוח המועדים.'); render(); } catch (ex) { fail(ex); } };
   if ($('#unpost')) $('#unpost').onclick = async () => { if (!confirm('לבטל את רישום השכר?')) return; await post(C(`/payroll/${period}/unpost`)); render(); };
   $$('[data-slip]', el).forEach(b => b.onclick = () => payslipModal(run, run.slips.find(s => s.employee_id == b.dataset.slip)));
+  if ($('#pens')) api(C(`/pension/${period}`)).then(p => {
+    $('#pens').innerHTML = `<h2>הפקדות לקופות הפנסיה וההשתלמות — ${e(period)}</h2>
+      <p class="muted small">התוכנה מחשבת כמה להעביר לכל קופה, לפי האחוזים בהסכם של כל עובד. את ההעברה עצמה עושים מהבנק (או דרך פורטל המעסיקים של הקופה), ואז הקופה משייכת לפי הפירוט.</p>
+      ${p.funds.map(f => `<div style="margin:10px 0"><b>${f.kind === 'study' ? 'קרן השתלמות' : 'פנסיה'} · ${e(f.name)}</b> — סה"כ להעברה <b>${money(f.total)}</b>
+        <table class="small"><tr><th>עובד</th><th>ת.ז</th><th>חלק עובד</th><th>חלק מעסיק</th><th>פיצויים</th><th>סה"כ</th></tr>
+        ${f.rows.map(r => `<tr><td>${e(r.employee)}</td><td>${e(r.id_number || '')}</td><td>${money(r.employee_part)}</td><td>${money(r.employer_part)}</td><td>${money(r.severance)}</td><td>${money(r.total)}</td></tr>`).join('')}</table></div>`).join('') || '<div class="empty">אין הפקדות</div>'}
+      <div><b>סה"כ לכל הקופות: ${money(p.total)}</b></div>`;
+  }).catch(() => { });
 }
 
 function employeeModal(x) {
   modal(x.id ? `עריכת עובד · ${e(x.name)}` : 'עובד חדש', `<form class="form c3" id="ef">
     <label class="f">שם מלא<input name="name" required value="${e(x.name)}"></label><label class="f">ת.ז<input name="id_number" value="${e(x.id_number)}"></label><label class="f">תפקיד<input name="position" value="${e(x.position)}"></label>
     <label class="f">תחילת עבודה<input type="date" name="start_date" value="${e(x.start_date)}"></label><label class="f">סיום עבודה<input type="date" name="end_date" value="${e(x.end_date)}"></label>
-    <label class="f">שכר ברוטו חודשי (₪)<input name="base_salary" type="number" step="0.01" required value="${x.base_salary != null ? x.base_salary / 100 : ''}"></label>
+    ${x.id ? `<div class="full card" style="background:#f8fafc;margin:0">
+      <div class="row between"><b>📄 הסכם העסקה</b>${x.agreement_file ? `<a href="${C(`/employees/${x.id}/agreement`)}" target="_blank">פתח את ההסכם</a>` : '<span class="muted small">עוד לא הועלה</span>'}</div>
+      ${x.agreement_summary ? `<div class="small" style="white-space:pre-line;margin:6px 0">${e(x.agreement_summary)}</div>` : ''}
+      <label class="small">העלה הסכם (PDF או צילום) — התנאים ייקראו וימולאו לבד לאישורך: <input type="file" id="agr" accept=".pdf,image/*"></label><div id="agrst" class="small"></div></div>` : '<div class="full hint">אחרי השמירה אפשר להעלות את הסכם העסקה — והתנאים יתמלאו ממנו.</div>'}
+    <label class="f">סוג שכר<select name="pay_type"><option value="monthly">חודשי (גלובלי)</option><option value="hourly" ${x.pay_type === 'hourly' ? 'selected' : ''}>שעתי</option></select></label>
+    <label class="f pt-m">שכר ברוטו חודשי (₪)<input name="base_salary" type="number" step="0.01" value="${x.base_salary != null ? x.base_salary / 100 : ''}"></label>
+    <label class="f pt-h">תעריף לשעה (₪)<input name="hourly_rate" type="number" step="0.01" value="${x.hourly_rate ? x.hourly_rate / 100 : ''}"></label>
+    <label class="f pt-h">שעות בחודש (ברירת מחדל)<input name="hours_per_month" type="number" step="0.5" value="${x.hours_per_month ?? 182}"></label>
+    <label class="f">החזר נסיעות חודשי (₪)<input name="travel_monthly" type="number" step="0.01" value="${x.travel_monthly ? x.travel_monthly / 100 : ''}"></label>
+    <label class="f">תוספות קבועות (₪)<input name="other_allowances" type="number" step="0.01" value="${x.other_allowances ? x.other_allowances / 100 : ''}"></label>
+    <label class="f">ימי חופשה בשנה<input name="vacation_days" type="number" step="0.5" value="${x.vacation_days || ''}"></label>
+    <label class="f">ימי הבראה בשנה<input name="recuperation_days" type="number" step="0.5" value="${x.recuperation_days || ''}"></label>
+    <label class="f">קופת פנסיה<input name="pension_fund" value="${e(x.pension_fund)}" placeholder="למשל: מגדל מקפת"></label>
+    <label class="f">קרן השתלמות<input name="study_fund" value="${e(x.study_fund)}"></label>
     <label class="f">נקודות זיכוי<input name="credit_points" type="number" step="0.25" value="${x.credit_points ?? 2.25}"></label>
     <label class="f">שווי רכב חודשי (₪)<input name="car_value" type="number" step="0.01" value="${x.car_value ? x.car_value / 100 : ''}"></label>
     <label class="f">פנסיה עובד %<input name="pension_employee_pct" type="number" step="0.01" value="${x.pension_employee_pct ?? 6}"></label>
@@ -608,9 +631,30 @@ function employeeModal(x) {
     <label class="f full">הערות<input name="notes" value="${e(x.notes)}"></label></form>
     <p class="hint">נקודות זיכוי: תושב 2.25, אישה 2.75, ועוד לפי ילדים / חייל משוחרר / תואר — לפי טופס 101 שהעובד מילא.</p>
     <div class="actions"><button class="primary" id="s">שמור</button><button data-close>ביטול</button></div>`, {
-    wide: true, onOpen: (m, close) => $('#s', m).onclick = async () => {
-      const f = $('#ef', m); if (!f.reportValidity()) return; const d = formData(f); d.active = !!f.active.checked;
-      try { if (x.id) await put(C(`/employees/${x.id}`), d); else await post(C('/employees'), d); close(); render(); } catch (ex) { fail(ex); }
+    wide: true, onOpen: (m, close) => {
+      const f = $('#ef', m);
+      const pt = () => { $$('.pt-m', m).forEach(x => x.style.display = f.pay_type.value === 'monthly' ? '' : 'none'); $$('.pt-h', m).forEach(x => x.style.display = f.pay_type.value === 'hourly' ? '' : 'none'); };
+      f.pay_type.onchange = pt; pt();
+      if ($('#agr', m)) $('#agr', m).onchange = async (ev) => {
+        const file = ev.target.files[0]; if (!file) return; const st = $('#agrst', m); st.textContent = 'מעלה וקורא את ההסכם…';
+        try {
+          const fd = new FormData(); fd.append('file', file);
+          const r = await api(C(`/employees/${x.id}/agreement`), { method: 'POST', body: fd });
+          if (!r.terms) { st.textContent = 'ההסכם נשמר. (קריאה אוטומטית לא מופעלת — מלא את התנאים ידנית.)'; return; }
+          const t = r.terms; const filled = [];
+          const set = (k, v) => { if (v == null || v === '' || !f[k]) return; f[k].value = v; filled.push(k); };
+          for (const k of ['name', 'id_number', 'position', 'start_date', 'base_salary', 'hourly_rate', 'hours_per_month', 'travel_monthly', 'other_allowances', 'car_value', 'vacation_days', 'recuperation_days', 'pension_employee_pct', 'pension_employer_pct', 'severance_pct', 'study_employee_pct', 'study_employer_pct', 'pension_fund', 'study_fund']) set(k, t[k]);
+          if (t.pay_type === 'hourly' || t.pay_type === 'monthly') { f.pay_type.value = t.pay_type; pt(); }
+          $$('input,select', f).forEach(i => i.style.background = filled.includes(i.name) ? '#fef9c3' : '');
+          st.innerHTML = `✔ מולאו ${filled.length} שדות מההסכם (מסומנים בצהוב). בדוק ולחץ "שמור".${t.summary ? `<div style="white-space:pre-line;margin-top:6px">${e(t.summary)}</div>` : ''}`;
+        } catch (ex) { st.textContent = ''; fail(ex); }
+      };
+      $('#s', m).onclick = async () => {
+        if (!f.reportValidity()) return; const d = formData(f); d.active = !!f.active.checked;
+        if (d.pay_type === 'monthly' && !d.base_salary) return toast('חסר שכר חודשי', true);
+        if (d.pay_type === 'hourly' && !d.hourly_rate) return toast('חסר תעריף לשעה', true);
+        try { if (x.id) await put(C(`/employees/${x.id}`), d); else { const r = await post(C('/employees'), d); close(); toast('נשמר — עכשיו אפשר להעלות את ההסכם'); const list = await api(C('/employees')); employeeModal(list.find(z => z.id === r.id)); return; } close(); render(); } catch (ex) { fail(ex); }
+      };
     }
   });
 }

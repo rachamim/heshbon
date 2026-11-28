@@ -373,6 +373,20 @@ function open(file) {
   if (!db.prepare('SELECT 1 FROM users LIMIT 1').get() && legacy('pw_hash')) {
     db.prepare(`INSERT INTO users(name, username, pw_salt, pw_hash, role) VALUES ('מנהל', 'admin', ?, ?, 'admin')`).run(legacy('pw_salt'), legacy('pw_hash'));
   }
+  // תנאי העסקה לפי ההסכם
+  const ecols = db.prepare('PRAGMA table_info(employees)').all().map(c => c.name);
+  const addE = (col, def) => { if (!ecols.includes(col)) db.exec(`ALTER TABLE employees ADD COLUMN ${col} ${def}`); };
+  addE('pay_type', "TEXT NOT NULL DEFAULT 'monthly'");   // monthly | hourly
+  addE('hourly_rate', 'INTEGER NOT NULL DEFAULT 0');     // אגורות לשעה
+  addE('hours_per_month', 'REAL NOT NULL DEFAULT 182');
+  addE('travel_monthly', 'INTEGER NOT NULL DEFAULT 0');  // החזר נסיעות חודשי, אגורות
+  addE('other_allowances', 'INTEGER NOT NULL DEFAULT 0');// תוספות קבועות חייבות (טלפון, אש"ל…), אגורות
+  addE('vacation_days', 'REAL NOT NULL DEFAULT 0');      // ימי חופשה בשנה
+  addE('recuperation_days', 'REAL NOT NULL DEFAULT 0');  // ימי הבראה בשנה
+  addE('pension_fund', 'TEXT');
+  addE('study_fund', 'TEXT');
+  addE('agreement_file', 'TEXT');
+  addE('agreement_summary', 'TEXT');
   const bcols = db.prepare('PRAGMA table_info(bank_accounts)').all().map(c => c.name);
   if (!bcols.includes('provider')) db.exec('ALTER TABLE bank_accounts ADD COLUMN provider TEXT');
   require('./taxparams').seed(db);

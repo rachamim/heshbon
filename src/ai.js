@@ -40,6 +40,29 @@ ${accList}`;
   return out;
 }
 
+// קריאת הסכם העסקה (PDF / תמונה / Word לא נתמך) והחזרת התנאים
+async function extractAgreement(buffer, mimeType) {
+  if (!enabled()) return null;
+  const isPdf = /pdf/i.test(mimeType);
+  if (!isPdf && !/^image\//i.test(mimeType)) throw L.httpErr(400, 'אפשר לקרוא הסכם רק מ-PDF או תמונה');
+  const prompt = `זה הסכם העסקה / מכתב תנאים של עובד בישראל. החזר JSON בלבד בשדות (null אם לא מופיע):
+{"name": "", "id_number": "", "position": "", "start_date": "YYYY-MM-DD", "pay_type": "monthly או hourly", "base_salary": שכר ברוטו חודשי בש"ח, "hourly_rate": תעריף לשעה, "hours_per_month": שעות בחודש,
+"travel_monthly": החזר נסיעות חודשי בש"ח, "other_allowances": תוספות קבועות חודשיות אחרות בש"ח, "car_value": שווי רכב חודשי, "vacation_days": ימי חופשה בשנה, "recuperation_days": ימי הבראה בשנה,
+"pension_employee_pct": אחוז הפרשת עובד לפנסיה, "pension_employer_pct": אחוז הפרשת מעסיק לתגמולים, "severance_pct": אחוז פיצויים, "study_employee_pct": קרן השתלמות עובד, "study_employer_pct": קרן השתלמות מעסיק,
+"pension_fund": "שם קופת הפנסיה", "study_fund": "שם קרן ההשתלמות", "summary": "3-5 שורות בעברית: עיקרי התנאים, כולל דברים מיוחדים (בונוסים, שעות נוספות, סעיף 14, הודעה מוקדמת)"}`;
+  const r = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': keyGetter(), 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({ model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5', max_tokens: 1200, messages: [{ role: 'user', content: [
+      isPdf ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: buffer.toString('base64') } }
+        : { type: 'image', source: { type: 'base64', media_type: mimeType.toLowerCase().replace('jpg', 'jpeg'), data: buffer.toString('base64') } },
+      { type: 'text', text: prompt }] }] })
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw L.httpErr(502, `שגיאה בקריאת ההסכם: ${(j.error && j.error.message) || r.status}`);
+  const m = (j.content || []).filter(c => c.type === 'text').map(c => c.text).join('').match(/\{[\s\S]*\}/);
+  return m ? JSON.parse(m[0]) : null;
+}
+
 // שאלה כללית (טקסט בלבד)
 async function ask(prompt, maxTokens = 600) {
   if (!enabled()) throw L.httpErr(400, 'קריאה אוטומטית לא מופעלת');
@@ -53,4 +76,4 @@ async function ask(prompt, maxTokens = 600) {
   return (j.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
 }
 
-module.exports = { enabled, extractInvoice, setKeyGetter, ask };
+module.exports = { enabled, extractInvoice, setKeyGetter, ask, extractAgreement };

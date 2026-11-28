@@ -19,9 +19,13 @@ function incomeTaxBeforeCredits(params, taxableAg) {
 }
 
 // חישוב תלוש לעובד לחודש. כל הסכומים באגורות.
-function calcPayslip(params, emp, { extras = 0, deductionsOther = 0, taxAdjust = 0, baseOverride = null } = {}) {
-  const base = baseOverride != null ? baseOverride : emp.base_salary;
-  const gross = base + extras;
+function calcPayslip(params, emp, { extras = 0, deductionsOther = 0, taxAdjust = 0, baseOverride = null, hoursOverride = null } = {}) {
+  // שכר בסיס: חודשי, או לפי שעות (תעריף × שעות בחודש)
+  const hours = hoursOverride != null ? hoursOverride : Number(emp.hours_per_month || 0);
+  const base = baseOverride != null ? baseOverride : (emp.pay_type === 'hourly' ? Math.round((emp.hourly_rate || 0) * hours) : emp.base_salary);
+  const travel = emp.travel_monthly || 0;          // החזר נסיעות — חייב במס, לא נכנס לבסיס הפנסיה
+  const allowances = emp.other_allowances || 0;    // תוספות קבועות לפי ההסכם
+  const gross = base + travel + allowances + extras;
   const carValue = emp.car_value || 0;
   const taxable = gross + carValue;
 
@@ -52,7 +56,7 @@ function calcPayslip(params, emp, { extras = 0, deductionsOther = 0, taxAdjust =
   const net = gross - totalDeductions;
   const employerCost = gross + niEmployer + pensionEmployer + severance + studyEmployer;
   return {
-    base, extras, gross, carValue, taxable,
+    base, travel, allowances, hours: emp.pay_type === 'hourly' ? hours : null, extras, gross, carValue, taxable,
     taxBefore, creditPoints, pensionCredit, incomeTax, taxAdjust: Math.round(taxAdjust),
     niBase, niEmployee, healthEmployee, niEmployer,
     pensionEmployee, pensionEmployer, severance, studyEmployee, studyEmployer,
@@ -86,7 +90,8 @@ function prepareRun(db, companyId, period, overrides = {}) {
       const o = overrides[e.id] || {};
       const calc = calcPayslip(params, e, {
         extras: L.toAg(o.extras || 0), deductionsOther: L.toAg(o.deductionsOther || 0), taxAdjust: L.toAg(o.taxAdjust || 0),
-        baseOverride: o.base != null && o.base !== '' ? L.toAg(o.base) : null
+        baseOverride: o.base != null && o.base !== '' ? L.toAg(o.base) : null,
+        hoursOverride: o.hours != null && o.hours !== '' ? Number(o.hours) : null
       });
       ins.run(run.id, e.id, calc.gross, calc.extras, calc.deductionsOther, JSON.stringify({ ...calc, overrides: o }));
     }
@@ -186,4 +191,26 @@ function annualSummary(db, companyId, year) {
   return Object.values(by).map(e => ({ ...e, totals: summarize(e.items), items: undefined }));
 }
 
-module.exports = { calcPayslip, incomeTaxBeforeCredits, prepareRun, getRun, postRun, unpostRun, report102, annualSummary, lastDayOf };
+// הפקדות לקופות לחודש — מקובץ לפי קופה (מה להעביר לכל קופה, ועל מי)
+function pensionReport(db, companyId, period) {
+  const run = getRun(db, companyId, period);
+  if (!run) return { period, funds: [], total: 0 };
+  const emps = Object.fromEntries(db.prepare('SELECT id, pension_fund, study_fund FROM employees WHERE company_id = ?').all(companyId).map(e => [e.id, e]));
+  const funds = {};
+  const add = (name, kind, slip, emp, er, sev) => {
+    if (!emp && !er && !sev) return;
+    const key = `${kind}|${name || 'לא צוין'}`;
+    const f = funds[key] = funds[key] || { kind, name: name || 'לא צוינה קופה', rows: [], total: 0 };
+    f.rows.push({ employee: slip.name, id_number: slip.id_number, employee_part: emp, employer_part: er, severance: sev, total: emp + er + sev });
+    f.total += emp + er + sev;
+  };
+  for (const sl of run.slips) {
+    const e = emps[sl.employee_id] || {}; const d = sl.data;
+    add(e.pension_fund, 'pension', sl, d.pensionEmployee || 0, d.pensionEmployer || 0, d.severance || 0);
+    add(e.study_fund, 'study', sl, d.studyEmployee || 0, d.studyEmployer || 0, 0);
+  }
+  const list = Object.values(funds);
+  return { period, status: run.status, funds: list, total: list.reduce((s, f) => s + f.total, 0) };
+}
+
+module.exports = { pensionReport, calcPayslip, incomeTaxBeforeCredits, prepareRun, getRun, postRun, unpostRun, report102, annualSummary, lastDayOf };
