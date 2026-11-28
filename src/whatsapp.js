@@ -81,6 +81,7 @@ async function start(c) {
       const code = u.lastDisconnect?.error?.output?.statusCode;
       st.sock = null;
       if (code === DisconnectReason.loggedOut) { st.state = 'off'; st.me = null; fs.rmSync(c.dir, { recursive: true, force: true }); saveSettings(c.db, { ...settings(c.db), enabled: false }); }
+      else if (!settings(c.db).enabled) { st.state = 'off'; st.qr = null; }
       else { st.state = 'reconnecting'; setTimeout(() => start(c).catch(e => { st.state = 'error'; st.error = e.message; }), 5000); }
     }
   });
@@ -89,11 +90,11 @@ async function start(c) {
 }
 
 async function stop(db, { logout = false } = {}) {
+  saveSettings(db, { ...settings(db), enabled: false });
   const s = st.sock; st.sock = null;
   if (s) { try { if (logout) await s.logout(); else s.end(); } catch { } }
   if (logout && ctx) fs.rmSync(ctx.dir, { recursive: true, force: true });
   st.state = 'off'; st.qr = null; if (logout) st.me = null;
-  saveSettings(db, { ...settings(db), enabled: false });
 }
 
 function status() { return { state: st.state, qr: st.qr, me: st.me, error: st.error }; }
