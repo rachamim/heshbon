@@ -352,8 +352,7 @@ test('ארכיון דוחות: הוספה, כפילות, רשימה', () => {
 test('מבנה אחיד: ייבוא מסמכים (C100/D110/D120) מריווחית — חשבוניות, זיכוי, קבלה וצ\'ק', () => {
   const K = require('../src/bkmv');
   const { db, cid } = setup();
-  const fs = require('fs');
-  const buf = Buffer.from(require('child_process').execSync('node /tmp/mkbkmv.js && iconv -f utf8 -t cp1255 /tmp/test-bkmv.txt'));
+  const buf = require('./fixtures/bkmv-docs.js'); // טקסט (הייבוא מקבל גם טקסט וגם קובץ בקידוד חלונות)
   const r = K.importInto(db, cid, buf, { mode: 'full' });
   assert.strictEqual(r.docs, 3, JSON.stringify(r));
   const inv = db.prepare(`SELECT * FROM documents WHERE company_id = ? AND number = '01/000557'`).get(cid);
