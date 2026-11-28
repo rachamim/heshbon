@@ -92,6 +92,7 @@ const ROUTES = {
   'vat': ['מע"מ ומקדמות', pageVat, '📤'],
   'payroll': ['שכר ועובדים', pagePayroll, '👥'],
   'reports': ['דוחות', pageReports, '📊'],
+  'archive': ['ארכיון דוחות', pageArchive, '🗄️'],
   'journal': ['פקודות יומן', pageJournal, '📒'],
   'connections': ['חיבורים', pageConnections, '🔌'],
   'requests': ['בקשות ושינויים', pageRequests, '💬'],
@@ -733,6 +734,30 @@ function downloadCsv(rows, name) {
 }
 
 // ---------- פקודות יומן ----------
+// ---------- ארכיון דוחות ----------
+async function pageArchive(el) {
+  const { kinds, list } = await api(C('/archive'));
+  const years = [...new Set(list.map(d => d.year || 0))].sort((a, b) => b - a);
+  const kb = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+  el.innerHTML = `<div class="row between"><h1>ארכיון דוחות · ${e(company().name)}</h1></div>
+    <div class="card"><h2>העלאת מסמך</h2><form id="arf" class="form">
+      <label class="f">סוג<select name="kind">${Object.entries(kinds).map(([k, l]) => `<option value="${k}">${e(l)}</option>`).join('')}</select></label>
+      <label class="f">שנה<input name="year" type="number" min="2000" max="2100" value="${new Date().getFullYear() - 1}"></label>
+      <label class="f">כותרת (לא חובה)<input name="title" placeholder="למשל: דוחות כספיים מבוקרים 2024"></label>
+      <label class="f">קבצים (PDF / אקסל)<input name="files" type="file" multiple required></label></form>
+      <div class="actions"><button class="primary" id="arup">⬆ העלה</button></div></div>
+    ${list.length ? years.map(y => `<div class="card"><h2>${y || 'ללא שנה'}</h2><div class="table-wrap"><table><tr><th>סוג</th><th>מסמך</th><th>גודל</th><th></th></tr>
+      ${list.filter(d => (d.year || 0) === y).map(d => `<tr><td><span class="pill info">${e(kinds[d.kind] || d.kind)}</span></td><td><a href="/api/archive/${d.id}/file" target="_blank" rel="noopener">${e(d.title)}</a></td><td class="small muted">${kb(d.size || 0)}</td>
+        <td>${state.user?.role === 'admin' ? `<button class="small" data-del="${d.id}">מחק</button>` : ''}</td></tr>`).join('')}</table></div></div>`).join('')
+      : '<div class="card empty">עוד אין מסמכים בארכיון של החברה הזו.</div>'}`;
+  $('#arup').onclick = async () => {
+    const f = $('#arf'); if (!f.reportValidity()) return;
+    const fd = new FormData(f);
+    try { const r = await fetch(C('/archive'), { method: 'POST', body: fd }).then(x => x.json()); if (r.error) throw new Error(r.error); toast(`נוספו ${r.added}${r.dup ? ` · ${r.dup} כבר היו` : ''}`); render(); } catch (ex) { fail(ex); }
+  };
+  $$('[data-del]', el).forEach(b => b.onclick = async () => { if (!confirmInline(b)) return; await del(`/api/archive/${b.dataset.del}`); render(); });
+}
+
 async function pageJournal(el) {
   const q = qp('q') || '';
   const list = await api(C(`/entries?q=${encodeURIComponent(q)}&limit=300`));

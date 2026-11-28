@@ -295,6 +295,20 @@ CREATE TABLE IF NOT EXISTS requests (
   created_at TEXT DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS company_docs (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id),
+  year INTEGER,
+  kind TEXT NOT NULL DEFAULT 'other',   -- audited | trial | annual | tax | bank | other
+  title TEXT NOT NULL,
+  file_name TEXT NOT NULL,
+  original_name TEXT,
+  mime TEXT,
+  size INTEGER,
+  sha1 TEXT,
+  source TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS sheets (
   id INTEGER PRIMARY KEY,
   company_id INTEGER REFERENCES companies(id),

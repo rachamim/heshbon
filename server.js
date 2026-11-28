@@ -41,7 +41,8 @@ function createApp(db) {
     }
     next();
   });
-  app.use(express.json({ limit: '5mb' }));
+  const jsonSmall = express.json({ limit: '5mb' });
+  app.use((req, res, next) => req.path === '/api/admin/archive-bulk' ? next() : jsonSmall(req, res, next));
 
   // ---------- כניסה בסיסמה ----------
   const getSetting = (k) => (db.prepare('SELECT value FROM settings WHERE key = ?').get(k) || {}).value;
@@ -322,6 +323,35 @@ function createApp(db) {
   app.put('/api/requests/:id', h((req) => { db.prepare('UPDATE requests SET status = ?, answer = ? WHERE id = ?').run(req.body.status || 'sent', req.body.answer || null, req.params.id); return { ok: true }; }));
 
   // ---------- ארכיון טבלאות (אקסל) ----------
+  // ---------- ארכיון דוחות ----------
+  const AR = require('./src/archive');
+  app.get('/api/c/:cid/archive', h((req) => ({ kinds: AR.KINDS, list: AR.list(db, cid(req)) })));
+  app.post('/api/c/:cid/archive', upload.array('files', 50), h((req) => {
+    const c = cid(req); const out = { added: 0, dup: 0 };
+    for (const f of req.files || []) {
+      const name = Buffer.from(f.originalname, 'latin1').toString('utf8');
+      const r = AR.add(db, FILES, { company_id: c, year: req.body.year, kind: req.body.kind, title: req.body.title || name.replace(/\.[^.]+$/, ''), name, buffer: f.buffer });
+      if (r.id) out.added++; else if (r.dup) out.dup++;
+    }
+    return out;
+  }));
+  app.get('/api/archive/:id/file', (req, res) => {
+    const d = AR.get(db, Number(req.params.id)); if (!d) return res.status(404).end();
+    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(d.original_name || d.file_name)}`);
+    res.type(d.mime || 'application/octet-stream').sendFile(path.join(FILES, path.basename(d.file_name)));
+  });
+  app.put('/api/archive/:id', h((req) => { const b = req.body; db.prepare('UPDATE company_docs SET year = COALESCE(?, year), kind = COALESCE(?, kind), title = COALESCE(?, title) WHERE id = ?').run(b.year || null, AR.KINDS[b.kind] ? b.kind : null, b.title || null, Number(req.params.id)); return { ok: true }; }));
+  app.delete('/api/archive/:id', h((req) => { adminOnly(req); db.prepare('DELETE FROM company_docs WHERE id = ?').run(Number(req.params.id)); return { ok: true }; }));
+  // העלאה מרוכזת (מנהל): [{company_id, year, kind, title, name, b64}]
+  app.post('/api/admin/archive-bulk', express.json({ limit: '60mb' }), h((req) => {
+    adminOnly(req); const out = { added: 0, dup: 0, errors: [] };
+    for (const it of req.body.items || []) {
+      try { const r = AR.add(db, FILES, { ...it, buffer: Buffer.from(it.b64 || '', 'base64'), source: 'bulk' }); if (r.id) out.added++; else if (r.dup) out.dup++; }
+      catch (e) { out.errors.push(`${it.name}: ${e.message}`); }
+    }
+    return out;
+  }));
+
   app.get('/api/sheets', h((req) => ({ kinds: SH.KINDS, list: SH.list(db, { q: req.query.q, kind: req.query.kind, company_id: req.query.company_id ? Number(req.query.company_id) : null }) })));
   app.post('/api/sheets/upload', upload.array('files', 300), h((req) => {
     let files = 0, sheets = 0, dup = 0, failed = [];

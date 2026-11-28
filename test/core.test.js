@@ -335,3 +335,16 @@ test('PCN874: רשומת הפתיחה באותו מבנה בדיוק כמו קו
   assert.strictEqual(mine.length, real.length);
   assert.strictEqual(shape(mine), shape(real));
 });
+
+test('ארכיון דוחות: הוספה, כפילות, רשימה', () => {
+  const AR = require('../src/archive');
+  const os = require('os'); const fs = require('fs'); const path = require('path');
+  const { db, cid } = setup();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-'));
+  const r1 = AR.add(db, dir, { company_id: cid, year: 2024, kind: 'audited', title: 'מבוקר 2024', name: 'a.pdf', buffer: Buffer.from('%PDF-1 test') });
+  assert.ok(r1.id);
+  const r2 = AR.add(db, dir, { company_id: cid, year: 2024, kind: 'audited', title: 'שוב', name: 'b.pdf', buffer: Buffer.from('%PDF-1 test') });
+  assert.ok(r2.dup);
+  const l = AR.list(db, cid);
+  assert.strictEqual(l.length, 1); assert.strictEqual(l[0].kind, 'audited'); assert.strictEqual(l[0].mime, 'application/pdf');
+});
