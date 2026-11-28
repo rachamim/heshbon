@@ -607,6 +607,24 @@ function createApp(db) {
 
   // ---------- חיבורים ----------
   const pubConn = (c) => { const cfg = JSON.parse(c.config || '{}'); if (cfg.pass) cfg.pass = '••••••••'; return { ...c, config: cfg, state: undefined }; };
+  // ---------- אשף התחלה ("חבר והתחל") ----------
+  app.get('/api/onboarding', h(() => {
+    const n = (sql) => db.prepare(sql).get().n;
+    // התקנה שכבר עובדת (מסמכים רבים ומייל מחובר) — לא מציגים לה צעדים ראשונים
+    if (getSetting('onboarding_done') == null && n('SELECT COUNT(*) AS n FROM documents') >= 20 && n(`SELECT COUNT(*) AS n FROM connections WHERE type = 'imap'`) > 0) setSetting('onboarding_done', '1');
+    return {
+      done: getSetting('onboarding_done') === '1',
+      companies: n('SELECT COUNT(*) AS n FROM companies WHERE active = 1'),
+      mail: n(`SELECT COUNT(*) AS n FROM connections WHERE type = 'imap' AND active = 1`),
+      whatsapp: WA.status().state === 'connected',
+      bank: n('SELECT COUNT(*) AS n FROM bank_accounts WHERE active = 1'),
+      contacts: n('SELECT COUNT(*) AS n FROM contacts'),
+      docs: n('SELECT COUNT(*) AS n FROM documents'),
+      users: n('SELECT COUNT(*) AS n FROM users WHERE active = 1'),
+      ai: AI.enabled(),
+    };
+  }));
+  app.post('/api/onboarding/done', h((req) => { adminOnly(req); setSetting('onboarding_done', req.body && req.body.done === false ? '0' : '1'); return { ok: true }; }));
   app.get('/api/connections', h(() => ({
     connections: db.prepare('SELECT * FROM connections ORDER BY id').all().map(pubConn),
     ai: { enabled: AI.enabled(), fromEnv: !!process.env.ANTHROPIC_API_KEY },

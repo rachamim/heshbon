@@ -226,14 +226,15 @@ window.newCompanyModal = newCompanyModal;
 async function pageDashboard(el) {
   const d = await api('/api/dashboard');
   state._overdue = (await api('/api/deadlines?months=12')).filter(x => x.overdue).length;
-  if (!d.companies.length) { el.innerHTML = `<h1>ברוך הבא</h1><div class="card"><p>כדי להתחיל, הוסף את החברה הראשונה.</p><button class="primary big" onclick="newCompanyModal()">+ חברה חדשה</button></div>`; return; }
-  el.innerHTML = `<h1>לוח בקרה</h1>
+  if (!d.companies.length) return pageWelcome(el);
+  const ob = await onboardingCard();
+  el.innerHTML = `<h1>לוח בקרה</h1>${ob}
     ${d.deadlines.length ? `<div class="card"><h2>⏰ דיווחים קרובים ובאיחור</h2>${deadlineTable(d.deadlines.slice(0, 12))}<div class="small" style="margin-top:8px"><a href="#/todo">לכל המועדים ←</a></div></div>` : `<div class="alert ok">אין דיווחים פתוחים בשלושת השבועות הקרובים.</div>`}
     <div class="grid c2">${d.companies.map(c => `<div class="card company-card">
       <div class="row between"><h2><a data-go="${c.id}" data-r="">${e(c.name)}</a></h2><span class="muted small">${e(c.vat_id || '')}</span></div>
       <div class="grid c3">
         <div class="stat">הכנסות מתחילת השנה<b>${money(c.income)}</b></div>
-        <div class="stat">רווח מתחילת השנה<b class="${c.profit < 0 ? 'neg' : ''}">${money(c.profit)}</b></div>
+        <div class="stat">${c.entity_type === 'nonprofit' ? 'עודף (גירעון) מתחילת השנה' : 'רווח מתחילת השנה'}<b class="${c.profit < 0 ? 'neg' : ''}">${money(c.profit)}</b></div>
         ${c.entity_type === 'nonprofit' ? '<div class="stat">מעמד<b style="font-size:15px">עמותה (מלכ"ר) · ללא מע"מ</b></div>' : `<div class="stat">מע"מ צפוי ${e(c.vatPeriod)}<b>${money(c.vatEstimate)}</b></div>`}
         <div class="stat">לקוחות חייבים<b>${money(c.receivable)}</b></div>
         <div class="stat">חוב לספקים<b>${money(c.payable)}</b></div>
@@ -244,6 +245,7 @@ async function pageDashboard(el) {
       ${c.car && c.car.atRisk ? `<div class="alert bad" style="margin:10px 0 0">הוצאות רכב של ${money(c.car.vehicleExp)} בשנת ${c.car.year}, ובתלושים אין שווי רכב. בלי שווי רשום, רשות המסים עלולה לראות בהן הוצאה עודפת ולדרוש מקדמה של 45% (עד כ-${money(c.car.advanceRisk)}). כדאי לשייך כל רכב לעובד ולמלא "שווי רכב חודשי" בכרטיס העובד. <a data-go="${c.id}" data-r="payroll">לעובדים ←</a></div>` : ''}
       ${c.entity_type !== 'nonprofit' && !c.advance_rate && c.profit > 0 ? `<div class="alert bad" style="margin:10px 0 0">החברה ברווח אבל שיעור המקדמות הוא 0%. מצטבר חוב מס. <a data-go="${c.id}" data-r="settings">עדכן שיעור</a></div>` : ''}
     </div>`).join('')}</div>`;
+  bindOnboardingCard(el);
   $$('[data-go]', el).forEach(a => a.onclick = async () => { state.cid = Number(a.dataset.go); localStorage.setItem('cid', state.cid); await loadAccounts(); location.hash = '#/' + a.dataset.r; render(); });
   bindDeadlineButtons(el);
 }
@@ -1932,4 +1934,72 @@ async function pagePayables(el) {
     if (miss.length && !confirm(`חסרים פרטי בנק ל: ${miss.join(', ')}. להמשיך בכל זאת?`)) return;
     location.href = C(`/supplier-payments/file?ids=${ids.join(',')}`); setTimeout(render, 1500);
   };
+}
+
+// ---------- אשף התחלה: "חבר והתחל" ----------
+// לקוח חדש: נכנס פעם ראשונה ← פותח את הגופים שלו ← מחבר מייל, בנק, ווטסאפ ומשתמשים ← מתחיל לעבוד.
+async function pageWelcome(el) {
+  const isAdmin = state.user?.role === 'admin';
+  if (!isAdmin) { el.innerHTML = `<div class="card"><h1>ברוכים הבאים</h1><p>עדיין לא נפתחו חברות או עמותות. מנהל המערכת צריך לפתוח אותן.</p></div>`; return; }
+  const today1 = today().slice(0, 8) + '01';
+  const rowHtml = (type) => `<div class="form c3 obrow" style="margin-bottom:8px">
+      <label class="f">שם<input name="name" required placeholder="${type === 'nonprofit' ? 'שם העמותה' : 'שם החברה / העסק'}"></label>
+      <label class="f">מספר (ח.פ / עמותה / עוסק)<input name="vat_id" inputmode="numeric"></label>
+      <label class="f">סוג<select name="entity_type"><option value="company">חברה / עסק</option><option value="nonprofit" ${type === 'nonprofit' ? 'selected' : ''}>עמותה / איגוד</option></select></label></div>`;
+  el.innerHTML = `<div class="card" style="max-width:860px;margin:0 auto">
+    <h1>👋 ברוכים הבאים${state.user?.name ? ', ' + e(state.user.name) : ''}</h1>
+    <p class="muted">שלושה צעדים קצרים ומתחילים לעבוד. כל צעד אפשר גם לדלג ולחזור אליו אחר כך.</p>
+    <div class="steps"><span class="pill info">1. מה מנהלים כאן</span> <span class="pill">2. חיבורים</span> <span class="pill">3. מתחילים</span></div>
+    <h2 style="margin-top:18px">1. מה מנהלים כאן?</h2>
+    <div class="row"><button class="big" data-t="company">🏢 חברה / עסק</button><button class="big" data-t="nonprofit">🤝 עמותה / איגוד</button></div>
+    <form id="obf" hidden style="margin-top:14px"><div id="obrows"></div>
+      <button type="button" class="small" id="obadd">+ עוד ${'גוף'}</button>
+      <label class="f" style="max-width:260px;margin-top:10px">מתחילים לנהל כאן מתאריך<input type="date" name="start_date" value="${today1}"></label>
+      <p class="hint">אם יש מנהל חשבונות קודם, אפשר אחר כך לייבא ממנו את כל ההיסטוריה (קובץ "מבנה אחיד").</p>
+      <div class="actions"><button class="primary big" id="obgo">המשך ←</button></div></form></div>`;
+  let type = 'company';
+  $$('[data-t]', el).forEach(b => b.onclick = () => {
+    type = b.dataset.t; $$('[data-t]', el).forEach(x => x.classList.toggle('primary', x === b));
+    $('#obf', el).hidden = false; $('#obrows', el).innerHTML = rowHtml(type); $('[name=name]', el).focus();
+  });
+  $('#obadd', el).onclick = () => $('#obrows', el).insertAdjacentHTML('beforeend', rowHtml(type));
+  $('#obgo', el).onclick = async (ev) => {
+    ev.preventDefault(); const f = $('#obf', el); if (!f.reportValidity()) return;
+    const start = f.start_date.value; let first = null;
+    try {
+      for (const r of $$('.obrow', el)) {
+        const name = $('[name=name]', r).value.trim(); if (!name) continue;
+        const res = await post('/api/companies', { name, vat_id: $('[name=vat_id]', r).value.trim(), entity_type: $('[name=entity_type]', r).value, start_date: start });
+        first = first || res.id;
+      }
+      state.cid = first; localStorage.setItem('cid', first); await loadCompanies(); await loadAccounts();
+      location.hash = '#/'; render(); setTimeout(() => toast('נפתח. עכשיו החיבורים 👇'), 300);
+    } catch (ex) { fail(ex); }
+  };
+}
+
+// כרטיס "צעדים ראשונים" בלוח הבקרה — מופיע עד שהכל מחובר או שמסתירים אותו
+async function onboardingCard() {
+  let s; try { s = await api('/api/onboarding'); } catch { return ''; }
+  if (s.done) return '';
+  const np = state.companies.some(c => c.entity_type === 'nonprofit');
+  const steps = [
+    [s.companies > 0, np ? 'העמותות נפתחו' : 'החברות נפתחו', '', ''],
+    [s.mail > 0, 'לחבר את תיבת המייל', 'החשבוניות שמגיעות במייל נקלטות לבד, ומשם שולחים קבלות ותזכורות', '#/connections'],
+    [s.bank > 0, 'להוסיף חשבון בנק ולהעלות תנועות', 'כדי לראות יתרות ולשייך תשלומים לקבלות ולחשבוניות', '#/bank'],
+    [s.whatsapp, 'לחבר ווטסאפ (לא חובה)', 'צילומי חשבוניות שנשלחים בווטסאפ נקלטים לבד', '#/connections'],
+    [s.contacts > 0, np ? 'להוסיף משלמים וספקים (הורים, מתנ"סים, מאמנים)' : 'להוסיף לקוחות וספקים', 'אפשר גם להקליד שם ישר בקבלה — הכרטיס נפתח לבד', '#/contacts'],
+    [s.docs > 0, np ? 'להפיק קבלה ראשונה או לקלוט חשבונית' : 'להפיק חשבונית ראשונה או לקלוט חשבונית ספק', '', '#/sales'],
+    [s.users > 1, 'להוסיף משתמש נוסף (לא חובה)', 'למשל מנהלת החשבונות או רואה החשבון', '#/settings?t=users'],
+  ];
+  const ok = steps.filter(x => x[0]).length;
+  return `<div class="card" id="obcard"><div class="row between"><h2>🚀 צעדים ראשונים · ${ok} מתוך ${steps.length}</h2>${state.user?.role === 'admin' ? '<button class="small" id="obhide">הסתר — סיימתי</button>' : ''}</div>
+    <div class="progress" style="height:8px;background:var(--line,#e5e7eb);border-radius:6px;margin:6px 0 12px"><div style="height:8px;width:${Math.round(ok / steps.length * 100)}%;background:var(--ok,#16a34a);border-radius:6px"></div></div>
+    ${steps.map(([done, t, sub, href]) => `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--line,#eee)"><span style="width:26px">${done ? '✅' : '⬜'}</span>
+      <div style="flex:1"><b style="${done ? 'opacity:.6' : ''}">${t}</b>${sub && !done ? `<div class="small muted">${sub}</div>` : ''}</div>${!done && href ? `<a class="btn small primary" href="${href}">עכשיו ←</a>` : ''}</div>`).join('')}
+    ${!s.ai ? '<p class="small muted" style="margin-top:8px">🤖 קריאה אוטומטית של חשבוניות עדיין לא פעילה בשרת הזה — מי שהתקין את המערכת מפעיל אותה.</p>' : ''}
+    <p class="small muted" style="margin-top:8px">נתקעתם? כתבו בשורת החיפוש למעלה מה רוצים לעשות — למשל "לחבר מייל".</p></div>`;
+}
+function bindOnboardingCard(el) {
+  const b = $('#obhide', el); if (b) b.onclick = async () => { await post('/api/onboarding/done', {}); $('#obcard', el).remove(); };
 }
