@@ -418,3 +418,18 @@ test('חיסכון: תשלום בלי חשבונית, גבייה לפי גיל, 
   const bs = SV.bankFeesAndSubs(db);
   assert.ok(bs.subs.some(s => /GOOGLE/.test(s.name) && s.monthly === 9900));
 });
+
+test('חוברת הדרכה: נשמרת במסד והחיפוש מוצא את הסעיף הנכון', () => {
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(':memory:');
+  const H = require('../src/help');
+  H.seed(db); H.seed(db);
+  assert.equal(H.all(db).length, H.SECTIONS.length);
+  const top = (q) => H.search(db, q, 1)[0]?.key;
+  assert.equal(top('איך מחברים מייל'), 'mail');
+  assert.equal(top('להעלות תנועות בנק'), 'bank');
+  assert.equal(top('מי חייב למי'), 'related');
+  assert.equal(top('ריווחית'), 'import');
+  assert.equal(top('מכתב מפקיד שומה'), 'advisor');
+  assert.equal(top('הוספת משתמש'), 'users');
+});

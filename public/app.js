@@ -99,6 +99,7 @@ const ROUTES = {
   'journal': ['פקודות יומן', pageJournal, '📒'],
   'connections': ['חיבורים', pageConnections, '🔌'],
   'requests': ['בקשות ושינויים', pageRequests, '💬'],
+  'help': ['חוברת הדרכה', pageHelp, '📘'],
   'settings': ['הגדרות', pageSettings, '⚙️'],
 };
 window.addEventListener('hashchange', () => render());
@@ -119,13 +120,14 @@ async function render() {
         `<a href="#/${k}" class="${k === route ? 'active' : ''}"><span>${ic}</span>${t}${k === 'todo' && overdue ? `<span class="badge">${overdue}</span>` : ''}${k === 'inbox' && state._inbox ? `<span class="badge">${state._inbox}</span>` : ''}</a>`).join('')}
         <div class="sep"></div><a id="logout">↩ יציאה${state.user ? ` <span class="muted small">(${e(state.user.name)})</span>` : ''}</a></nav>
     </aside>
-    <main class="main"><div id="upd"></div><div id="page"><div class="muted">טוען…</div></div></main></div>`;
+    <main class="main"><div class="helpbar no-print"><input id="helpq" type="search" autocomplete="off" placeholder="🔎 מה רוצים לעשות? למשל: לחבר מייל, להעלות תנועות בנק, עובד חדש"><div id="helpres" class="helpres" hidden></div></div><div id="upd"></div><div id="page"><div class="muted">טוען…</div></div></main></div>`;
   showUpdateBanner();
   $('#company-select').onchange = async (ev) => {
     if (ev.target.value === 'new') { ev.target.value = state.cid || ''; return newCompanyModal(); }
     state.cid = Number(ev.target.value); localStorage.setItem('cid', state.cid); await loadAccounts(); render();
   };
   $('#logout').onclick = async () => { await post('/api/logout'); state.authed = false; render(); };
+  bindHelpSearch();
   document.title = `${title} · קולמוס חשבונות`;
   if (!state.cid && route !== '') { $('#page').innerHTML = `<div class="card empty">אין עדיין חברות. <a onclick="newCompanyModal()">הוסף חברה ראשונה</a></div>`; return; }
   try { await fn($('#page')); } catch (ex) { $('#page').innerHTML = `<div class="alert bad">${e(ex.message)}</div>`; }
@@ -1562,4 +1564,46 @@ function renderChangePw(app) {
     if (d.password !== d.password2) return toast('הסיסמאות לא זהות', true);
     try { await post('/api/password', { password: d.password }); await boot(); } catch (ex) { fail(ex); }
   };
+}
+
+
+// ---------- חוברת ההדרכה + "מה רוצים לעשות?" ----------
+function helpBody(sec) {
+  let html = '', ol = false;
+  for (const line of sec.body) {
+    const m = /^(\d+)\.\s*(.*)$/.exec(line);
+    if (m) { if (!ol) { html += '<ol>'; ol = true; } html += `<li>${e(m[2])}</li>`; }
+    else { if (ol) { html += '</ol>'; ol = false; } html += `<p>${e(line)}</p>`; }
+  }
+  return html + (ol ? '</ol>' : '');
+}
+function openHelp(sec) {
+  const screen = sec.route !== undefined && ROUTES[sec.route.split('?')[0]] ? ROUTES[sec.route.split('?')[0]][0] : '';
+  modal(`📘 ${e(sec.title)}`, `<div class="helptext">${helpBody(sec)}</div>
+    <div class="actions">${screen ? `<button class="primary" id="hgo">עבור למסך "${e(screen)}" ←</button>` : ''}<a href="#/help" data-close>כל החוברת</a></div>`,
+  { onOpen: (m, close) => { const b = $('#hgo', m); if (b) b.onclick = () => { close(); location.hash = '#/' + sec.route; }; $$('a[data-close]', m).forEach(a => a.addEventListener('click', close)); } });
+}
+function bindHelpSearch() {
+  const inp = $('#helpq'), box = $('#helpres'); if (!inp) return;
+  let t, last = [];
+  const hide = () => { box.hidden = true; };
+  const run = async () => {
+    const q = inp.value.trim(); if (!q) return hide();
+    try { last = await api('/api/help?q=' + encodeURIComponent(q)); } catch { return; }
+    box.innerHTML = last.length ? last.map((r, i) => `<a data-i="${i}">${e(r.title)}</a>`).join('') + '<a class="muted small" href="#/help">כל החוברת ←</a>'
+      : '<div class="muted small" style="padding:8px 12px">לא מצאתי. נסה מילים אחרות, או <a href="#/help">כל החוברת</a>.</div>';
+    box.hidden = false;
+    $$('a[data-i]', box).forEach(a => a.onclick = () => { hide(); openHelp(last[Number(a.dataset.i)]); });
+  };
+  inp.oninput = () => { clearTimeout(t); t = setTimeout(run, 200); };
+  inp.onkeydown = (ev) => { if (ev.key === 'Enter' && last[0]) { ev.preventDefault(); hide(); openHelp(last[0]); } if (ev.key === 'Escape') { inp.value = ''; hide(); } };
+  document.addEventListener('mousedown', (ev) => { if (!ev.target.closest('.helpbar')) hide(); });
+}
+async function pageHelp(el) {
+  const secs = await api('/api/help');
+  el.innerHTML = `<h1>📘 חוברת הדרכה</h1><p class="muted">כל מה שאפשר לעשות בתוכנה. אפשר גם לחפש בשורה למעלה: "מה רוצים לעשות?"</p>
+    <div class="card"><div class="helptoc">${secs.map((s, i) => `<a href="#help-${e(s.key)}">${i + 1}. ${e(s.title)}</a>`).join('')}</div></div>
+    ${secs.map((s, i) => `<div class="card helpsec" id="help-${e(s.key)}"><h2>${i + 1}. ${e(s.title)}</h2><div class="helptext">${helpBody(s)}</div>
+      ${ROUTES[s.route.split('?')[0]] ? `<a class="btn small" href="#/${e(s.route)}">עבור למסך "${e(ROUTES[s.route.split('?')[0]][0])}" ←</a>` : ''}</div>`).join('')}`;
+  $$('.helptoc a', el).forEach(a => a.onclick = (ev) => { ev.preventDefault(); $(a.getAttribute('href'), el).scrollIntoView({ behavior: 'smooth' }); });
 }

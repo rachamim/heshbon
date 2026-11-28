@@ -326,6 +326,10 @@ function createApp(db) {
   // ---------- בעלי מניות וחברות קשורות ----------
   const RL = require('./src/related');
   const SV = require('./src/savings');
+  // ---------- חוברת ההדרכה + חיפוש "מה רוצים לעשות?" ----------
+  const HELP = require('./src/help');
+  HELP.seed(db);
+  app.get('/api/help', h((req) => req.query.q ? HELP.search(db, req.query.q) : HELP.all(db)));
   const ADV = require('./src/advisor');
   app.get('/api/related', h(() => ({ parties: RL.listParties(db), matrix: RL.matrix(db), checks: RL.taxChecks(db), agreements: RL.listAgreements(db), rate: taxparams.get(db, new Date().getFullYear()).section3t })));
   app.post('/api/related/parties', h((req) => RL.saveParty(db, req.body)));
