@@ -342,6 +342,25 @@ function createApp(db) {
   });
   app.put('/api/archive/:id', h((req) => { const b = req.body; db.prepare('UPDATE company_docs SET year = COALESCE(?, year), kind = COALESCE(?, kind), title = COALESCE(?, title) WHERE id = ?').run(b.year || null, AR.KINDS[b.kind] ? b.kind : null, b.title || null, Number(req.params.id)); return { ok: true }; }));
   app.delete('/api/archive/:id', h((req) => { adminOnly(req); db.prepare('DELETE FROM company_docs WHERE id = ?').run(Number(req.params.id)); return { ok: true }; }));
+  // ייבוא הדוחות מהמייל לפי רשימה מוכנה (נשמרת במסד, לא בקוד)
+  const MI = require('./src/mailimport');
+  const readManifest = () => { try { return JSON.parse(getSetting('archive_manifest') || '') || { items: [] }; } catch { return { items: [] }; } };
+  const mailForImport = () => db.prepare(`SELECT * FROM connections WHERE type = 'imap' ORDER BY id`).all().find(c => { const k = JSON.parse(c.config || '{}'); return k.provider === 'gmail' || /gmail\.com$/i.test(k.user || ''); });
+  app.get('/api/admin/mail-import', h((req) => {
+    adminOnly(req);
+    const m = readManifest();
+    const have = new Set(db.prepare('SELECT company_id || \'|\' || title AS k FROM company_docs').all().map(r => r.k));
+    const conn = mailForImport();
+    return { total: m.items.length, pending: m.items.filter(it => !have.has(it.company_id + '|' + it.title)).length, source: m.source, mailbox: conn ? JSON.parse(conn.config || '{}').user : null, job: req.query.job ? MI.get(req.query.job) : null };
+  }));
+  app.put('/api/admin/mail-import/manifest', h((req) => { adminOnly(req); const items = Array.isArray(req.body.items) ? req.body.items : []; setSetting('archive_manifest', JSON.stringify({ source: req.body.source || '', items })); return { saved: items.length }; }));
+  app.post('/api/admin/mail-import', h((req) => {
+    adminOnly(req);
+    const conn = mailForImport(); if (!conn) throw L.httpErr(400, 'קודם מחברים את תיבת ה-Gmail בדף "חיבורים"');
+    const m = readManifest(); if (!m.items.length) throw L.httpErr(400, 'אין רשימת דוחות לייבוא');
+    const have = new Set(db.prepare('SELECT company_id || \'|\' || title AS k FROM company_docs').all().map(r => r.k));
+    return MI.start(db, FILES, conn, m.items.filter(it => !have.has(it.company_id + '|' + it.title)));
+  }));
   // העלאה מרוכזת (מנהל): [{company_id, year, kind, title, name, b64}]
   app.post('/api/admin/archive-bulk', express.json({ limit: '60mb' }), h((req) => {
     adminOnly(req); const out = { added: 0, dup: 0, errors: [] };
@@ -458,6 +477,7 @@ function createApp(db) {
   app.startScheduler = () => {
     const tick = async () => {
       for (const c of db.prepare(`SELECT * FROM connections WHERE type = 'imap' AND active = 1`).all()) {
+        if (JSON.parse(c.config || '{}').archive_only) continue;
         try { await MAIL.sync(db, FILES, c); } catch (e) { db.prepare(`UPDATE connections SET last_run = datetime('now'), last_status = ? WHERE id = ?`).run('שגיאה: ' + e.message, c.id); }
       }
       try { await IN.extractPending(db, FILES, AI); } catch { }

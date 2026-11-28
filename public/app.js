@@ -739,7 +739,12 @@ async function pageArchive(el) {
   const { kinds, list } = await api(C('/archive'));
   const years = [...new Set(list.map(d => d.year || 0))].sort((a, b) => b - a);
   const kb = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+  const mi = state.user?.role === 'admin' ? await api('/api/admin/mail-import').catch(() => null) : null;
   el.innerHTML = `<div class="row between"><h1>ארכיון דוחות · ${e(company().name)}</h1></div>
+    ${mi && mi.pending ? `<div class="card"><h2>📥 ${mi.pending} דוחות מחכים לייבוא מהמייל</h2>
+      <p class="small">דוחות מבוקרים, מאזני בוחן ודוחות שנתיים של כל החברות, שנשלחו מ${e(mi.source || 'רואה החשבון')}. הם נכנסים לבד לחברה ולשנה הנכונות.</p>
+      ${mi.mailbox ? `<button class="primary" id="miGo">ייבא עכשיו מ-${e(mi.mailbox)}</button><span id="miSt" class="small" style="margin-inline-start:10px"></span>`
+        : '<div class="alert warn small">קודם מחברים את תיבת ה-Gmail שלך בדף "חיבורים" (עם סימון "רק לייבוא דוחות לארכיון"), ואז חוזרים לכאן.</div>'}</div>` : ''}
     <div class="card"><h2>העלאת מסמך</h2><form id="arf" class="form">
       <label class="f">סוג<select name="kind">${Object.entries(kinds).map(([k, l]) => `<option value="${k}">${e(l)}</option>`).join('')}</select></label>
       <label class="f">שנה<input name="year" type="number" min="2000" max="2100" value="${new Date().getFullYear() - 1}"></label>
@@ -756,6 +761,21 @@ async function pageArchive(el) {
     try { const r = await fetch(C('/archive'), { method: 'POST', body: fd }).then(x => x.json()); if (r.error) throw new Error(r.error); toast(`נוספו ${r.added}${r.dup ? ` · ${r.dup} כבר היו` : ''}`); render(); } catch (ex) { fail(ex); }
   };
   $$('[data-del]', el).forEach(b => b.onclick = async () => { if (!confirmInline(b)) return; await del(`/api/archive/${b.dataset.del}`); render(); });
+  if ($('#miGo', el)) $('#miGo', el).onclick = async () => {
+    const b = $('#miGo', el); b.disabled = true; b.textContent = 'מייבא…';
+    try {
+      const j = await post('/api/admin/mail-import');
+      const poll = async () => {
+        const r = await api('/api/admin/mail-import?job=' + j.id); const s = r.job || {};
+        $('#miSt', el).textContent = `${s.done || 0} מתוך ${s.total || 0}${s.current ? ' · ' + s.current : ''}`;
+        if (s.status === 'running') return setTimeout(poll, 2500);
+        toast(s.status === 'done' ? `נוספו ${s.added} מסמכים${s.missing && s.missing.length ? ` · ${s.missing.length} לא נמצאו` : ''}` : 'שגיאה: ' + s.error, s.status !== 'done');
+        if (s.missing && s.missing.length) console.log('לא נמצאו:', s.missing);
+        render();
+      };
+      poll();
+    } catch (ex) { fail(ex); b.disabled = false; b.textContent = 'נסה שוב'; }
+  };
 }
 
 async function pageJournal(el) {
@@ -1086,6 +1106,7 @@ function mailModal(c) {
     <label class="f other">פורט<input name="port" value="${e(cfg.port || 993)}" dir="ltr"></label>
     <label class="f">לקלוט מיילים מתאריך<input type="date" name="since" value="${e(cfg.since || new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10))}"></label>
     <label class="f">שייך תמיד לחברה (לא חובה)<select name="company_id"><option value="">— לפי המסמך —</option>${state.companies.map(x => `<option value="${x.id}" ${x.id == cfg.company_id ? 'selected' : ''}>${e(x.name)}</option>`).join('')}</select></label>
+    <label class="chk full"><input type="checkbox" name="archive_only" ${cfg.archive_only ? 'checked' : ''}> רק לייבוא דוחות לארכיון — בלי קליטה אוטומטית של כל הקבצים מהתיבה (מתאים לתיבה אישית)</label>
     <div class="full alert info small"><b>ב-Gmail:</b> נכנסים ל-myaccount.google.com ← אבטחה ← "סיסמאות אפליקציה", יוצרים סיסמה בשם "חשבון" ומדביקים כאן (16 אותיות). צריך שאימות דו-שלבי יהיה מופעל. הסיסמה נשמרת רק במחשב הזה.</div>
   </form><div class="actions"><button class="primary" id="msave">שמור ובדוק חיבור</button><button data-close>ביטול</button></div>`, {
     wide: true, onOpen: (m, close) => {
@@ -1093,7 +1114,7 @@ function mailModal(c) {
       const tog = () => $$('.other', m).forEach(x => x.style.display = f.provider.value === 'other' ? '' : 'none'); f.provider.onchange = tog; tog();
       $('#msave', m).onclick = async () => {
         if (!f.reportValidity()) return;
-        const d = formData(f); const config = { provider: d.provider, user: d.user, pass: d.pass, folder: d.folder || 'INBOX', since: d.since, company_id: d.company_id ? Number(d.company_id) : null };
+        const d = formData(f); const config = { provider: d.provider, user: d.user, pass: d.pass, folder: d.folder || 'INBOX', since: d.since, company_id: d.company_id ? Number(d.company_id) : null, archive_only: !!f.archive_only.checked };
         if (d.provider === 'other') { config.host = d.host; config.port = d.port; }
         try {
           let id = c && c.id;
