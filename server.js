@@ -18,6 +18,7 @@ const AI = require('./src/ai');
 const IN = require('./src/inbox');
 const MAIL = require('./src/mail');
 const FOLD = require('./src/folders');
+const CF = require('./src/cashflow');
 
 function createApp(db) {
   const app = express();
@@ -212,6 +213,50 @@ function createApp(db) {
     db.prepare('UPDATE inbox_items SET extract_error = NULL WHERE id = ?').run(req.params.id);
     return (await IN.extract(db, FILES, AI, Number(req.params.id))) || { error: (db.prepare('SELECT extract_error FROM inbox_items WHERE id = ?').get(req.params.id) || {}).extract_error };
   }));
+
+  // ---------- צ'קים ותזרים ----------
+  app.get('/api/c/:cid/cheques', h((req) => { const c = cid(req); CF.autoClear(db, c); return CF.listCheques(db, c, { status: req.query.status || 'pending' }); }));
+  app.post('/api/c/:cid/cheques', h((req) => ({ id: CF.saveCheque(db, cid(req), req.body) })));
+  app.put('/api/c/:cid/cheques/:id', h((req) => { CF.saveCheque(db, cid(req), req.body, Number(req.params.id)); return { ok: true }; }));
+  app.post('/api/c/:cid/cheques/:id/status', h((req) => { CF.setChequeStatus(db, cid(req), Number(req.params.id), req.body.status); return { ok: true }; }));
+  app.post('/api/c/:cid/cheques/import', upload.single('file'), h((req) => {
+    if (!req.file) throw L.httpErr(400, 'לא נבחר קובץ');
+    return CF.importCheques(db, cid(req), req.file.buffer, { direction: req.body.direction || 'in', bank_account_id: req.body.bank_account_id ? Number(req.body.bank_account_id) : null });
+  }));
+  app.get('/api/c/:cid/recurring', h((req) => CF.listRecurring(db, cid(req))));
+  app.post('/api/c/:cid/recurring', h((req) => { CF.saveRecurring(db, cid(req), req.body); return { ok: true }; }));
+  app.put('/api/c/:cid/recurring/:id', h((req) => { CF.saveRecurring(db, cid(req), req.body, Number(req.params.id)); return { ok: true }; }));
+  app.delete('/api/c/:cid/recurring/:id', h((req) => { CF.deleteRecurring(db, cid(req), Number(req.params.id)); return { ok: true }; }));
+  app.get('/api/c/:cid/cashflow', h((req) => CF.forecast(db, cid(req), { weeks: Number(req.query.weeks || 13), minBalance: L.toAg(req.query.min || 0) })));
+
+  // ---------- בקשות ושינויים (נשלחות במייל לרמי) ----------
+  const REQ_TO = () => getSetting('requests_to') || 'ramidamri@gmail.com';
+  app.get('/api/requests', h(() => ({ to: REQ_TO(), list: db.prepare('SELECT * FROM requests ORDER BY id DESC').all(),
+    canSend: !!db.prepare(`SELECT 1 FROM connections WHERE type = 'imap' AND active = 1`).get() })));
+  app.put('/api/requests/settings', h((req) => { setSetting('requests_to', String(req.body.to || '').trim()); return { ok: true }; }));
+  app.post('/api/requests', h(async (req) => {
+    const b = req.body; if (!b.title) throw L.httpErr(400, 'כתוב בקצרה מה צריך');
+    const version = require('./package.json').version;
+    const r = db.prepare('INSERT INTO requests(title, details, priority, screen, version) VALUES (?,?,?,?,?)').run(b.title, b.details || null, b.priority || 'normal', b.screen || null, version);
+    const id = Number(r.lastInsertRowid);
+    const PR = { urgent: 'דחוף', normal: 'רגיל', idea: 'רעיון' };
+    const subject = `[חשבון] בקשה #${id}: ${b.title}`;
+    const text = `בקשה חדשה מתוכנת "חשבון"\n\nמה צריך: ${b.title}\nדחיפות: ${PR[b.priority] || 'רגיל'}\nמסך: ${b.screen || '—'}\n\nפירוט:\n${b.details || '—'}\n\nגרסה: ${version} · ${new Date().toLocaleString('he-IL')}\n\n(לביצוע: להעביר ל-Claude ולכתוב "תבדוק בקשות לתוכנת חשבון")`;
+    const conn = db.prepare(`SELECT * FROM connections WHERE type = 'imap' AND active = 1 ORDER BY id LIMIT 1`).get();
+    if (conn) {
+      try {
+        const cfg = MAIL.cfgOf(conn);
+        const smtpHost = { 'imap.gmail.com': 'smtp.gmail.com', 'outlook.office365.com': 'smtp.office365.com' }[cfg.host] || cfg.host.replace(/^imap\./, 'smtp.');
+        const port = smtpHost === 'smtp.office365.com' ? 587 : 465;
+        const t = require('nodemailer').createTransport({ host: smtpHost, port, secure: port === 465, auth: { user: cfg.user, pass: cfg.pass } });
+        await t.sendMail({ from: cfg.user, to: REQ_TO(), subject, text });
+        db.prepare('UPDATE requests SET sent_ok = 1 WHERE id = ?').run(id);
+        return { id, sent: true };
+      } catch (e) { return { id, sent: false, error: e.message, mailto: `mailto:${REQ_TO()}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}` }; }
+    }
+    return { id, sent: false, mailto: `mailto:${REQ_TO()}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}` };
+  }));
+  app.put('/api/requests/:id', h((req) => { db.prepare('UPDATE requests SET status = ?, answer = ? WHERE id = ?').run(req.body.status || 'sent', req.body.answer || null, req.params.id); return { ok: true }; }));
 
   // ---------- חיבורים ----------
   const pubConn = (c) => { const cfg = JSON.parse(c.config || '{}'); if (cfg.pass) cfg.pass = '••••••••'; return { ...c, config: cfg, state: undefined }; };

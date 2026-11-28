@@ -221,3 +221,29 @@ test('תיקיית קליטה: מסמכים לתיבה, אקסל בנק לתנו
   assert.ok(fs.existsSync(path.join(bankDir, 'נקלט', 'תנועות.xlsx')));
   delete process.env.HESHBON_INTAKE_DIR;
 });
+
+test("צ'קים ותזרים: התראה על צ'ק בלי כיסוי, ייבוא מאקסל, סימון אוטומטי כנפרע", () => {
+  const CF = require('../src/cashflow');
+  const { db, cid } = setup();
+  const baId = B.createBankAccount(db, cid, { kind: 'bank', name: 'פועלים' });
+  const today = '2026-11-28';
+  // יתרה בבנק 10,000 לפי דף הבנק
+  db.prepare(`INSERT INTO bank_txns(bank_account_id, date, description, amount, balance, hash) VALUES (?,?,?,?,?,?)`).run(baId, '2026-11-27', 'יתרה', 100, 1000000, 'h1');
+  CF.saveCheque(db, cid, { direction: 'out', number: '5001', contact_name: 'ספק אלומיניום', amount: 8000, due_date: '2026-12-05', bank_account_id: baId });
+  CF.saveCheque(db, cid, { direction: 'out', number: '5002', contact_name: 'ספק זכוכית', amount: 4000, due_date: '2026-12-10', bank_account_id: baId });
+  CF.saveRecurring(db, cid, { name: 'שכירות', direction: 'out', amount: 3000, day_of_month: 1 });
+  const f = CF.forecast(db, cid, { weeks: 4, today });
+  assert.strictEqual(f.opening, 1000000);
+  assert.ok(f.alerts.some(a => a.label.includes('5002')), "צ'ק 5002 בלי כיסוי");
+  // ייבוא צ'קים במשמרת
+  const ws = XLSX.utils.aoa_to_sheet([['מספר שיק', 'שם המושך', 'תאריך פירעון', 'סכום'], ['777', 'לקוח א', '15/12/2026', '6,000.00'], ['778', 'לקוח ב', '15/01/2027', 2500]]);
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'x');
+  const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  assert.deepStrictEqual(CF.importCheques(db, cid, buf, { direction: 'in' }), { added: 2, dup: 0 });
+  assert.deepStrictEqual(CF.importCheques(db, cid, buf, { direction: 'in' }), { added: 0, dup: 2 });
+  // הצ'ק ירד מהבנק → מסומן לבד
+  db.prepare(`INSERT INTO bank_txns(bank_account_id, date, description, amount, hash) VALUES (?,?,?,?,?)`).run(baId, '2026-12-06', "שיק 5001", -800000, 'h2');
+  const realNow = Date.now; Date.now = () => new Date('2026-12-07T10:00:00Z').getTime();
+  try { assert.strictEqual(CF.autoClear(db, cid), 1); } finally { Date.now = realNow; }
+  assert.strictEqual(db.prepare(`SELECT status FROM cheques WHERE number = '5001'`).get().status, 'cleared');
+});

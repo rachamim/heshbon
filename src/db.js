@@ -254,6 +254,47 @@ CREATE TABLE IF NOT EXISTS inbox_items (
 );
 CREATE INDEX IF NOT EXISTS ix_inbox_status ON inbox_items(status, created_at);
 
+CREATE TABLE IF NOT EXISTS cheques (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id),
+  direction TEXT NOT NULL,        -- out = נתנו לספק | in = קיבלנו מלקוח
+  number TEXT,
+  bank_account_id INTEGER REFERENCES bank_accounts(id),
+  contact_name TEXT,
+  amount INTEGER NOT NULL,        -- אגורות
+  issue_date TEXT,
+  due_date TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending', -- pending | cleared | bounced | cancelled
+  cleared_txn_id INTEGER REFERENCES bank_txns(id),
+  source TEXT,
+  note TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS ix_cheques ON cheques(company_id, status, due_date);
+
+CREATE TABLE IF NOT EXISTS cashflow_items (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id),
+  name TEXT NOT NULL,
+  amount INTEGER NOT NULL,        -- חיובי נכנס, שלילי יוצא
+  day_of_month INTEGER NOT NULL DEFAULT 1,
+  end_date TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS requests (
+  id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL,
+  details TEXT,
+  priority TEXT NOT NULL DEFAULT 'normal', -- urgent | normal | idea
+  screen TEXT,                    -- באיזה מסך
+  status TEXT NOT NULL DEFAULT 'sent', -- sent | done | rejected
+  sent_ok INTEGER NOT NULL DEFAULT 0,
+  answer TEXT,
+  version TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS connections (
   id INTEGER PRIMARY KEY,
   type TEXT NOT NULL,             -- imap | bank_folder

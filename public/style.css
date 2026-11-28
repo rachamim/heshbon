@@ -132,3 +132,7 @@ details summary { cursor: pointer; color: var(--brand); }
 .grid2 > .card h2 { margin-top: 0; }
 span.ok, div.ok { color: var(--ok); font-weight: 600; }
 .nowrap { white-space: nowrap; }
+.cards4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.card.stat .big { font-size: 22px; font-weight: 700; margin: 4px 0; }
+tr.neg-row td { background: #fff1f0; }
+details summary { cursor: pointer; color: var(--muted); }

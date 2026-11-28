@@ -86,11 +86,13 @@ const ROUTES = {
   'sales': ['הכנסות וחשבוניות', (el) => pageDocs(el, 'sale'), '🧾'],
   'expenses': ['הוצאות', (el) => pageDocs(el, 'purchase'), '🛒'],
   'bank': ['בנק ואשראי', pageBank, '🏦'],
+  'cashflow': ["תזרים וצ'קים", pageCashflow, '💧'],
   'vat': ['מע"מ ומקדמות', pageVat, '📤'],
   'payroll': ['שכר ועובדים', pagePayroll, '👥'],
   'reports': ['דוחות', pageReports, '📊'],
   'journal': ['פקודות יומן', pageJournal, '📒'],
   'connections': ['חיבורים', pageConnections, '🔌'],
+  'requests': ['בקשות ושינויים', pageRequests, '💬'],
   'settings': ['הגדרות', pageSettings, '⚙️'],
 };
 window.addEventListener('hashchange', () => render());
@@ -1000,4 +1002,146 @@ function mailModal(c) {
       };
     }
   });
+}
+
+// ---------- תזרים וצ'קים ----------
+async function pageCashflow(el) {
+  const q = new URLSearchParams(location.hash.split('?')[1] || '');
+  const tab = q.get('t') || 'flow';
+  el.innerHTML = `<div class="row between"><h1>תזרים וצ'קים · ${e(company().name)}</h1>
+    <div class="row">${[['flow', 'תזרים מזומנים'], ['out', "צ'קים לספקים"], ['in', "צ'קים מלקוחות / במשמרת"], ['fixed', 'תשלומים קבועים']].map(([k, l]) =>
+      `<a class="btn ${tab === k ? 'primary' : ''}" href="#/cashflow?t=${k}">${l}</a>`).join('')}</div></div><div id="cf"></div>`;
+  const box = $('#cf', el);
+  if (tab === 'flow') return cashflowView(box, Number(q.get('min') || 0));
+  if (tab === 'fixed') return recurringView(box);
+  return chequesView(box, tab);
+}
+
+async function cashflowView(box, min) {
+  const f = await api(C(`/cashflow?weeks=13&min=${min}`));
+  const typeIcon = { cheque_in: '🟢 צ\'ק', cheque_out: '🔴 צ\'ק', receivable: '🧾', payable: '🛒', tax: '🏛', payroll: '👥', recurring: '🔁' };
+  box.innerHTML = `
+    <div class="cards4">
+      <div class="card stat"><div class="muted small">בבנק היום</div><div class="big">${money(f.opening)}</div>
+        <div class="muted small">${f.banks.map(b => `${e(b.name)} ${e(b.number || '')}: ${money(b.balance, { plain: true })} ${b.source === 'bank' ? `(דף בנק ${fmtDate(b.asOf)})` : '(לפי הספרים)'}`).join('<br>') || 'אין חשבון בנק'}</div></div>
+      <div class="card stat"><div class="muted small">צפוי להיכנס (13 שבועות)</div><div class="big">${money(f.totals.in)}</div></div>
+      <div class="card stat"><div class="muted small">צפוי לצאת</div><div class="big">${money(f.totals.out)}</div></div>
+      <div class="card stat"><div class="muted small">יתרה צפויה בסוף</div><div class="big">${money(f.rows.length ? f.rows[f.rows.length - 1].balance : f.opening)}</div></div>
+    </div>
+    ${f.alerts.length ? `<div class="alert bad"><b>⚠ אין מספיק כסף בחשבון:</b><ul style="margin:6px 0 0">${f.alerts.slice(0, 8).map(a =>
+      `<li>${fmtDate(a.date)} — ${e(a.label)} (${money(-a.amount, { plain: true })} ₪). היתרה הצפויה אחרי: ${money(a.balanceAfter, { plain: true })} ₪</li>`).join('')}</ul></div>` : '<div class="alert ok">✔ לפי התחזית, יש כיסוי לכל הצ\'קים והתשלומים ב-13 השבועות הקרובים.</div>'}
+    <div class="row" style="margin:8px 0"><label class="small">להתריע כשהיתרה יורדת מתחת ל־ <input id="minb" type="number" value="${min}" style="width:110px"> ₪</label></div>
+    <div class="card"><div class="table-wrap"><table><tr><th>שבוע</th><th>נכנס</th><th>יוצא</th><th>יתרה בסוף השבוע</th><th>פירוט</th></tr>
+      ${f.rows.map((r, i) => `<tr class="${r.balance < f.minBalance ? 'neg-row' : ''}"><td class="nowrap">${fmtDate(r.from).slice(0, 5)} – ${fmtDate(r.to).slice(0, 5)}</td>
+        <td>${money(r.inflow)}</td><td>${money(r.outflow)}</td><td><b>${money(r.balance)}</b></td>
+        <td>${r.events.length ? `<details><summary>${r.events.length} תנועות</summary>${r.events.map(ev => `<div class="small">${typeIcon[ev.type] || ''} ${fmtDate(ev.date)} ${e(ev.label)} ${money(ev.amount)}${ev.overdue ? ' <span class="pill bad">באיחור</span>' : ''}</div>`).join('')}</details>` : '<span class="muted">—</span>'}</td></tr>`).join('')}
+    </table></div></div>
+    <p class="muted small">התחזית כוללת: יתרות בנק, צ'קים פתוחים, חשבוניות פתוחות של לקוחות וספקים (לפי תאריך התשלום, או 30 יום מהחשבונית), מע"מ, מקדמות, ניכויים, משכורות ותשלומים קבועים. חשבוניות שכבר מכוסות בצ'ק — סמן אותן כשולמו כדי שלא ייספרו פעמיים.</p>`;
+  $('#minb', box).onchange = (ev) => { location.hash = `#/cashflow?t=flow&min=${Number(ev.target.value || 0)}`; };
+}
+
+async function chequesView(box, dir) {
+  const q = new URLSearchParams(location.hash.split('?')[1] || '');
+  const status = q.get('s') || 'pending';
+  const [list, banks] = await Promise.all([api(C(`/cheques?status=${status}`)), api(C('/bank-accounts'))]);
+  const rows = list.filter(x => x.direction === dir);
+  const ST = { pending: 'ממתין', cleared: 'נפרע', bounced: 'חזר', cancelled: 'בוטל' };
+  const sum = rows.reduce((s, x) => s + x.amount, 0);
+  box.innerHTML = `<div class="row between" style="margin:10px 0">
+      <div class="row">${Object.entries(ST).map(([k, l]) => `<a class="btn small ${status === k ? 'primary' : ''}" href="#/cashflow?t=${dir}&s=${k}">${l}</a>`).join('')}<a class="btn small ${status === 'all' ? 'primary' : ''}" href="#/cashflow?t=${dir}&s=all">הכל</a></div>
+      <div class="row"><button class="primary" id="addq">+ צ'ק ${dir === 'out' ? 'לספק' : 'מלקוח'}</button><button id="impq">⬆ ייבוא מאקסל של הבנק</button></div></div>
+    ${dir === 'in' ? '<div class="alert info small">צ\'קים במשמרת: באתר הבנק ← צ\'קים ← "צ\'קים במשמרת / לגבייה" ← ייצוא לאקסל, ומעלים כאן. התוכנה מסמנת לבד צ\'ק שנפרע כשהוא מופיע בדף הבנק.</div>'
+      : '<div class="alert info small">רושמים כאן כל צ\'ק שניתן לספק. התוכנה בודקת מול התזרים שיש מספיק כסף ביום הפירעון, ומסמנת לבד צ\'ק שירד מהחשבון.</div>'}
+    <div class="card">${rows.length ? `<div class="table-wrap"><table><tr><th>פירעון</th><th>מס' צ'ק</th><th>${dir === 'out' ? 'ספק' : 'לקוח / מושך'}</th><th>חשבון</th><th>סכום</th><th>מצב</th><th>הערה</th><th></th></tr>
+      ${rows.map(x => `<tr><td>${fmtDate(x.due_date)}${x.status === 'pending' && x.due_date < today() ? ' <span class="pill bad">עבר</span>' : ''}</td><td>${e(x.number || '')}</td><td>${e(x.contact_name || '')}</td>
+        <td class="small">${e(x.bank_name || '')} ${e(x.bank_number || '')}</td><td>${money(x.amount)}</td><td>${ST[x.status]}</td><td class="small">${e(x.note || '')}</td>
+        <td class="nowrap">${x.status === 'pending' ? `<button class="small" data-st="cleared" data-id="${x.id}">נפרע</button><button class="small" data-st="bounced" data-id="${x.id}">חזר</button><button class="small" data-st="cancelled" data-id="${x.id}">בטל</button><button class="small" data-ed="${x.id}">ערוך</button>`
+          : `<button class="small" data-st="pending" data-id="${x.id}">החזר לממתין</button>`}</td></tr>`).join('')}
+      <tr><td colspan="4"><b>סה"כ</b></td><td><b>${money(sum)}</b></td><td colspan="3"></td></tr></table></div>` : '<div class="empty">אין צ\'קים כאן.</div>'}</div>`;
+  const form = (x = {}) => `<form id="qf" class="form c3">
+    <label class="f">${dir === 'out' ? 'לספק' : 'מלקוח / מושך'}<input name="contact_name" value="${e(x.contact_name)}" required></label>
+    <label class="f">מספר צ'ק<input name="number" value="${e(x.number)}"></label>
+    <label class="f">סכום (₪)<input name="amount" type="number" step="0.01" required value="${x.amount ? x.amount / 100 : ''}"></label>
+    <label class="f">תאריך פירעון<input type="date" name="due_date" required value="${e(x.due_date || today())}"></label>
+    <label class="f">תאריך כתיבה<input type="date" name="issue_date" value="${e(x.issue_date || today())}"></label>
+    <label class="f">מחשבון<select name="bank_account_id"><option value="">—</option>${banks.filter(b => b.kind === 'bank').map(b => `<option value="${b.id}" ${b.id == x.bank_account_id ? 'selected' : ''}>${e(b.name)} ${e(b.number || '')}</option>`).join('')}</select></label>
+    <label class="f full">הערה<input name="note" value="${e(x.note)}" placeholder="למשל: חשבונית 1234, פרויקט"></label></form>
+    <div class="actions"><button class="primary" id="qsave">שמור</button><button data-close>ביטול</button></div>`;
+  const open = (x) => modal(x ? 'עריכת צ\'ק' : `צ'ק ${dir === 'out' ? 'לספק' : 'מלקוח'}`, form(x), { wide: true, onOpen: (m, close) => {
+    $('#qsave', m).onclick = async () => {
+      const f = $('#qf', m); if (!f.reportValidity()) return; const d = { ...formData(f), direction: dir };
+      try { if (x) await put(C(`/cheques/${x.id}`), d); else await post(C('/cheques'), d); close(); toast('נשמר'); render(); } catch (ex) { fail(ex); }
+    };
+  } });
+  $('#addq', box).onclick = () => open();
+  $$('[data-ed]', box).forEach(b => b.onclick = () => open(rows.find(x => x.id == b.dataset.ed)));
+  $$('[data-st]', box).forEach(b => b.onclick = async () => { try { await post(C(`/cheques/${b.dataset.id}/status`), { status: b.dataset.st }); render(); } catch (ex) { fail(ex); } });
+  $('#impq', box).onclick = () => modal('ייבוא צ\'קים מאקסל', `<form id="iq" class="form">
+      <label class="f full">קובץ אקסל מהבנק<input type="file" name="file" accept=".xlsx,.xls,.csv" required></label>
+      <label class="f">לחשבון<select name="bank_account_id"><option value="">—</option>${banks.filter(b => b.kind === 'bank').map(b => `<option value="${b.id}">${e(b.name)} ${e(b.number || '')}</option>`).join('')}</select></label>
+      <div class="full hint">התוכנה מחפשת עמודות "תאריך פירעון" ו"סכום" (וגם מספר צ'ק ושם אם יש). צ'קים שכבר קיימים לא ייכנסו פעמיים.</div></form>
+      <div class="actions"><button class="primary" id="iqgo">ייבא</button><button data-close>ביטול</button></div>`, { onOpen: (m, close) => {
+    $('#iqgo', m).onclick = async () => {
+      const f = $('#iq', m); if (!f.reportValidity()) return;
+      const fd = new FormData(f); fd.append('direction', dir);
+      try { const r = await api(C('/cheques/import'), { method: 'POST', body: fd }); close(); toast(`נוספו ${r.added} צ'קים${r.dup ? ` · ${r.dup} כבר היו` : ''}`); render(); } catch (ex) { fail(ex); }
+    };
+  } });
+}
+
+async function recurringView(box) {
+  const list = await api(C('/recurring'));
+  box.innerHTML = `<div class="row between" style="margin:10px 0"><p class="muted small" style="margin:0">תשלומים והכנסות שחוזרים כל חודש ולא מגיעים כחשבונית: שכירות, הלוואה, ליסינג, ביטוח, הוראות קבע.</p><button class="primary" id="addr">+ תשלום קבוע</button></div>
+    <div class="card">${list.length ? `<table><tr><th>שם</th><th>יום בחודש</th><th>סכום</th><th>עד תאריך</th><th></th></tr>
+      ${list.map(r => `<tr><td>${e(r.name)}</td><td>${r.day_of_month}</td><td>${money(r.amount)}</td><td>${r.end_date ? fmtDate(r.end_date) : 'ללא הגבלה'}</td>
+        <td><button class="small" data-ed="${r.id}">ערוך</button><button class="small" data-del="${r.id}">מחק</button></td></tr>`).join('')}</table>` : '<div class="empty">אין עדיין תשלומים קבועים.</div>'}</div>`;
+  const open = (r) => modal(r ? 'עריכה' : 'תשלום קבוע', `<form id="rf" class="form c3">
+      <label class="f">שם<input name="name" required value="${e(r && r.name)}" placeholder="שכירות משרד"></label>
+      <label class="f">כיוון<select name="direction"><option value="out" ${!r || r.amount < 0 ? 'selected' : ''}>יוצא</option><option value="in" ${r && r.amount > 0 ? 'selected' : ''}>נכנס</option></select></label>
+      <label class="f">סכום חודשי (₪)<input name="amount" type="number" step="0.01" required value="${r ? Math.abs(r.amount) / 100 : ''}"></label>
+      <label class="f">יום בחודש<input name="day_of_month" type="number" min="1" max="28" value="${r ? r.day_of_month : 1}"></label>
+      <label class="f">עד תאריך (לא חובה)<input type="date" name="end_date" value="${e(r && r.end_date)}"></label></form>
+      <div class="actions"><button class="primary" id="rsave">שמור</button><button data-close>ביטול</button></div>`, { wide: true, onOpen: (m, close) => {
+    $('#rsave', m).onclick = async () => {
+      const f = $('#rf', m); if (!f.reportValidity()) return;
+      try { if (r) await put(C(`/recurring/${r.id}`), formData(f)); else await post(C('/recurring'), formData(f)); close(); render(); } catch (ex) { fail(ex); }
+    };
+  } });
+  $('#addr', box).onclick = () => open();
+  $$('[data-ed]', box).forEach(b => b.onclick = () => open(list.find(r => r.id == b.dataset.ed)));
+  $$('[data-del]', box).forEach(b => b.onclick = async () => { if (!confirmInline(b)) return; await del(C(`/recurring/${b.dataset.del}`)); render(); });
+}
+
+// ---------- בקשות ושינויים ----------
+async function pageRequests(el) {
+  const r = await api('/api/requests');
+  const PR = { urgent: '🔴 דחוף', normal: 'רגיל', idea: '💡 רעיון' };
+  const ST = { sent: 'נשלח', done: '✔ בוצע', rejected: 'לא יבוצע' };
+  el.innerHTML = `<h1>בקשות ושינויים</h1>
+    <div class="card"><h2>מה היית רוצה שהתוכנה תעשה?</h2>
+      <p class="muted small">כותבים במילים פשוטות מה חסר, מה לא נוח או מה לא עובד. הבקשה נשלחת במייל ל־${e(r.to)}, והתיקון מגיע אליך בעדכון הבא של התוכנה.</p>
+      <form id="rqf" class="form c3">
+        <label class="f full">מה צריך (משפט אחד)<input name="title" required placeholder="למשל: להוסיף כפתור שמדפיס את כל החשבוניות של החודש"></label>
+        <label class="f full">פירוט (לא חובה)<textarea name="details" rows="4" placeholder="איך זה צריך לעבוד, דוגמה, ממתי זה דחוף…"></textarea></label>
+        <label class="f">דחיפות<select name="priority"><option value="normal">רגיל</option><option value="urgent">דחוף — מפריע לעבודה</option><option value="idea">רעיון לעתיד</option></select></label>
+        <label class="f">באיזה מסך<select name="screen"><option value="">—</option>${Object.values(ROUTES).map(([t]) => `<option>${e(t)}</option>`).join('')}</select></label>
+      </form><div class="actions"><button class="primary" id="rqsend">שלח בקשה</button></div>
+      ${r.canSend ? '' : '<div class="muted small">טיפ: אחרי חיבור תיבת מייל בדף "חיבורים", הבקשות יישלחו לבד. עד אז — נפתח מייל מוכן ולוחצים "שלח".</div>'}</div>
+    <div class="card"><h2>בקשות קודמות</h2>${r.list.length ? `<table><tr><th>#</th><th>תאריך</th><th>מה</th><th>דחיפות</th><th>מצב</th><th></th></tr>
+      ${r.list.map(x => `<tr><td>${x.id}</td><td>${fmtDate(x.created_at.slice(0, 10))}</td><td>${e(x.title)}${x.details ? `<div class="muted small">${e(x.details)}</div>` : ''}${x.answer ? `<div class="small ok">${e(x.answer)}</div>` : ''}</td>
+        <td>${PR[x.priority] || ''}</td><td>${ST[x.status] || x.status}${x.status === 'sent' && !x.sent_ok ? ' <span class="muted small">(דרך המייל שלך)</span>' : ''}</td>
+        <td>${x.status === 'sent' ? `<button class="small" data-done="${x.id}">סמן שבוצע</button>` : ''}</td></tr>`).join('')}</table>` : '<div class="empty">עוד לא נשלחו בקשות.</div>'}</div>
+    <details class="card"><summary>הגדרות</summary><form id="rqs" class="row" style="margin-top:8px"><label class="small">לאן לשלוח בקשות <input name="to" value="${e(r.to)}" dir="ltr"></label><button class="small">שמור</button></form></details>`;
+  $('#rqsend', el).onclick = async () => {
+    const f = $('#rqf', el); if (!f.reportValidity()) return;
+    const b = $('#rqsend', el); b.disabled = true; b.textContent = 'שולח…';
+    try {
+      const x = await post('/api/requests', formData(f));
+      if (x.sent) toast('הבקשה נשלחה ✔');
+      else { toast('נפתח מייל מוכן — לחץ בו "שלח"'); location.href = x.mailto; }
+      setTimeout(render, 600);
+    } catch (ex) { fail(ex); b.disabled = false; b.textContent = 'שלח בקשה'; }
+  };
+  $$('[data-done]', el).forEach(b => b.onclick = async () => { await put(`/api/requests/${b.dataset.done}`, { status: 'done' }); render(); });
+  $('#rqs', el).onsubmit = async (ev) => { ev.preventDefault(); await put('/api/requests/settings', { to: ev.target.to.value }); toast('נשמר'); };
 }
