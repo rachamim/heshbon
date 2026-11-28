@@ -1,0 +1,125 @@
+// תיבת קליטה: כל מסמך שנכנס (העלאה, מייל, תיקייה) מחכה כאן לאישור.
+// שום דבר לא נרשם בספרים בלי שאדם לחץ "אשר".
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const L = require('./ledger');
+const D = require('./documents');
+
+const ACCEPT = /\.(pdf|png|jpe?g|webp|gif|heic)$/i;
+
+function mimeOf(name, mime) {
+  if (mime && mime !== 'application/octet-stream') return mime;
+  const ext = path.extname(name || '').toLowerCase();
+  return { '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' }[ext] || 'application/octet-stream';
+}
+
+// מוסיף קובץ לתיבה. מחזיר את המזהה, או null אם הקובץ כבר קיים (לפי תוכן)
+function addFile(db, FILES, f) {
+  if (!f.buffer || !f.buffer.length) return null;
+  const sha1 = crypto.createHash('sha1').update(f.buffer).digest('hex');
+  if (db.prepare('SELECT 1 FROM inbox_items WHERE sha1 = ?').get(sha1)) return null;
+  const safe = `inbox-${Date.now()}-${crypto.randomBytes(4).toString('hex')}${path.extname(f.name || '').slice(0, 8).toLowerCase()}`;
+  fs.writeFileSync(path.join(FILES, safe), f.buffer);
+  const r = db.prepare(`INSERT INTO inbox_items(company_id, source, file_name, original_name, mime, size, sha1, from_addr, subject, received_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?)`).run(f.company_id || null, f.source || 'upload', safe, f.name || safe, mimeOf(f.name, f.mime), f.buffer.length, sha1,
+    f.from || null, f.subject || null, f.date || new Date().toISOString());
+  return Number(r.lastInsertRowid);
+}
+
+function list(db, { status = 'new', company_id } = {}) {
+  const where = ['1=1']; const args = [];
+  if (status && status !== 'all') { where.push('i.status = ?'); args.push(status); }
+  if (company_id) { where.push('(i.company_id = ? OR i.company_id IS NULL)'); args.push(company_id); }
+  return db.prepare(`SELECT i.*, c.name AS company_name FROM inbox_items i LEFT JOIN companies c ON c.id = i.company_id
+    WHERE ${where.join(' AND ')} ORDER BY i.received_at DESC, i.id DESC LIMIT 500`).all(...args)
+    .map(r => ({ ...r, extracted: r.extracted ? JSON.parse(r.extracted) : null }));
+}
+
+function counts(db) {
+  return db.prepare(`SELECT status, COUNT(*) n FROM inbox_items GROUP BY status`).all().reduce((a, r) => (a[r.status] = r.n, a), {});
+}
+
+// מזהה לאיזו חברה המסמך שייך לפי ח.פ או שם הלקוח שמופיע בו
+function guessCompany(db, ex) {
+  const companies = db.prepare('SELECT id, name, vat_id FROM companies').all();
+  const tid = String(ex.buyer_tax_id || '').replace(/\D/g, '');
+  if (tid) { const c = companies.find(c => c.vat_id && c.vat_id.replace(/\D/g, '') === tid); if (c) return c.id; }
+  const nm = String(ex.buyer_name || '').replace(/["'״׳.\s]|בע"?מ/g, '');
+  if (nm.length >= 3) {
+    const c = companies.find(c => { const n = c.name.replace(/["'״׳.\s]|בע"?מ/g, ''); return n.includes(nm) || nm.includes(n); });
+    if (c) return c.id;
+  }
+  return null;
+}
+
+// קריאה אוטומטית של מסמך אחד (אם יש מפתח AI)
+async function extract(db, FILES, AI, id) {
+  const it = db.prepare('SELECT * FROM inbox_items WHERE id = ?').get(id);
+  if (!it || !AI.enabled()) return null;
+  try {
+    const buf = fs.readFileSync(path.join(FILES, it.file_name));
+    const cidForAccounts = it.company_id || (db.prepare('SELECT id FROM companies WHERE active = 1 ORDER BY id LIMIT 1').get() || {}).id;
+    const accounts = cidForAccounts ? db.prepare('SELECT * FROM accounts WHERE company_id = ? AND active = 1').all(cidForAccounts) : [];
+    const ex = await AI.extractInvoice(buf, it.mime, accounts);
+    const kind = { invoice: 'purchase_invoice', receipt: 'receipt', work_order: 'work_order' }[ex.doc_type] || (ex.total ? 'purchase_invoice' : 'other');
+    const company = it.company_id || guessCompany(db, ex);
+    // מספר החשבון שהוצע שייך לחברה שלפיה נבנתה הרשימה; אם החברה אחרת — לא משתמשים בו
+    if (company && company !== cidForAccounts) delete ex.account_id;
+    db.prepare('UPDATE inbox_items SET extracted = ?, extract_error = NULL, kind = COALESCE(kind, ?), company_id = ? WHERE id = ?').run(JSON.stringify(ex), kind, company, id);
+    return ex;
+  } catch (e) {
+    db.prepare('UPDATE inbox_items SET extract_error = ? WHERE id = ?').run(e.message, id);
+    return null;
+  }
+}
+
+// מעבר על כל המסמכים החדשים שעוד לא נקראו (אחד אחרי השני)
+let running = false;
+async function extractPending(db, FILES, AI) {
+  if (running || !AI.enabled()) return 0;
+  running = true; let n = 0;
+  try {
+    const ids = db.prepare(`SELECT id FROM inbox_items WHERE status = 'new' AND extracted IS NULL AND extract_error IS NULL AND mime IN ('application/pdf','image/png','image/jpeg','image/webp','image/gif') ORDER BY id LIMIT 30`).all().map(r => r.id);
+    for (const id of ids) { if (await extract(db, FILES, AI, id)) n++; }
+  } finally { running = false; }
+  return n;
+}
+
+function update(db, id, data) {
+  const it = db.prepare('SELECT * FROM inbox_items WHERE id = ?').get(id);
+  if (!it) throw L.httpErr(404, 'לא נמצא');
+  db.prepare('UPDATE inbox_items SET company_id = ?, kind = ?, note = ? WHERE id = ?')
+    .run(data.company_id !== undefined ? (data.company_id || null) : it.company_id, data.kind !== undefined ? data.kind : it.kind, data.note !== undefined ? data.note : it.note, id);
+}
+
+// אישור: חשבונית ספק נרשמת כהוצאה; מסמך אחר נשמר בארכיון של החברה
+function approve(db, id, body) {
+  const it = db.prepare('SELECT * FROM inbox_items WHERE id = ?').get(id);
+  if (!it) throw L.httpErr(404, 'לא נמצא');
+  if (it.status !== 'new') throw L.httpErr(400, 'המסמך כבר טופל');
+  const companyId = Number(body.company_id || it.company_id);
+  if (!companyId) throw L.httpErr(400, 'בחר לאיזו חברה המסמך שייך');
+  const kind = body.kind || it.kind || 'purchase_invoice';
+  const tx = db.transaction(() => {
+    let docId = null;
+    if (kind === 'purchase_invoice' || kind === 'purchase_credit') {
+      const doc = body.document || {};
+      const r = D.createDocument(db, companyId, { ...doc, kind, file_name: it.file_name });
+      docId = r.id;
+    }
+    db.prepare(`UPDATE inbox_items SET status = 'done', company_id = ?, kind = ?, document_id = ?, note = COALESCE(?, note) WHERE id = ?`)
+      .run(companyId, kind, docId, body.note || null, id);
+    return { ok: true, document_id: docId };
+  });
+  return tx();
+}
+
+function ignore(db, id) { db.prepare(`UPDATE inbox_items SET status = 'ignored' WHERE id = ? AND status = 'new'`).run(id); }
+function restore(db, id) {
+  const it = db.prepare('SELECT * FROM inbox_items WHERE id = ?').get(id);
+  if (it && it.document_id) throw L.httpErr(400, 'המסמך כבר נרשם כהוצאה. כדי לבטל — בטל את ההוצאה במסך ההוצאות.');
+  db.prepare(`UPDATE inbox_items SET status = 'new' WHERE id = ?`).run(id);
+}
+
+module.exports = { ACCEPT, addFile, list, counts, extract, extractPending, update, approve, ignore, restore, guessCompany, mimeOf };

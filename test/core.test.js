@@ -179,3 +179,25 @@ test('עדכון פרטי חברה', () => {
   assert.strictEqual(c.advance_rate, 2.5);
   assert.strictEqual(c.active, 0);
 });
+
+test('תיבת קליטה: כפילות, זיהוי חברה, אישור כהוצאה וארכיון', () => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const IN = require('../src/inbox');
+  const { db, cid } = setup();
+  const FILES = fs.mkdtempSync(path.join(os.tmpdir(), 'inb-'));
+  const buf = Buffer.from('%PDF-1.4 fake invoice ' + 'x'.repeat(2000));
+  const id = IN.addFile(db, FILES, { buffer: buf, name: 'חשבונית.pdf', source: 'upload' });
+  assert.ok(id);
+  assert.strictEqual(IN.addFile(db, FILES, { buffer: buf, name: 'שוב.pdf' }), null, 'אותו קובץ לא נכנס פעמיים');
+  assert.strictEqual(IN.guessCompany(db, { buyer_tax_id: '123-456-782' }), cid);
+  assert.strictEqual(IN.guessCompany(db, { buyer_name: 'חברת בדיקה בע"מ' }), cid);
+  assert.throws(() => IN.approve(db, id, { kind: 'purchase_invoice' }), /חברה/);
+  const r = IN.approve(db, id, { company_id: cid, kind: 'purchase_invoice', document: { contact_name: 'ספק', date: '2026-10-01', total: 1180 } });
+  const doc = db.prepare('SELECT * FROM documents WHERE id = ?').get(r.document_id);
+  assert.strictEqual(doc.total, 118000);
+  assert.ok(doc.file_name.startsWith('inbox-'));
+  assert.throws(() => IN.restore(db, id), /נרשם/);
+  const id2 = IN.addFile(db, FILES, { buffer: Buffer.from('work order ' + 'y'.repeat(2000)), name: 'הזמנה.pdf' });
+  IN.approve(db, id2, { company_id: cid, kind: 'work_order', note: 'פרויקט א' });
+  assert.deepStrictEqual(IN.counts(db), { done: 2 });
+});

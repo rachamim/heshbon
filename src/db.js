@@ -232,6 +232,40 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at TEXT DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS inbox_items (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER REFERENCES companies(id),
+  source TEXT NOT NULL,           -- upload | email | folder
+  file_name TEXT NOT NULL,        -- שם הקובץ בתיקיית הקבצים
+  original_name TEXT,
+  mime TEXT,
+  size INTEGER,
+  sha1 TEXT UNIQUE,
+  from_addr TEXT,
+  subject TEXT,
+  received_at TEXT,
+  kind TEXT,                      -- purchase_invoice | work_order | receipt | other
+  status TEXT NOT NULL DEFAULT 'new', -- new | done | ignored
+  extracted TEXT,                 -- JSON מהקריאה האוטומטית
+  extract_error TEXT,
+  document_id INTEGER REFERENCES documents(id),
+  note TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS ix_inbox_status ON inbox_items(status, created_at);
+
+CREATE TABLE IF NOT EXISTS connections (
+  id INTEGER PRIMARY KEY,
+  type TEXT NOT NULL,             -- imap | bank_folder
+  name TEXT NOT NULL,
+  config TEXT NOT NULL DEFAULT '{}',
+  active INTEGER NOT NULL DEFAULT 1,
+  last_run TEXT,
+  last_status TEXT,
+  state TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY,
   at TEXT DEFAULT (datetime('now')),

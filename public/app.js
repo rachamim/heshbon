@@ -82,6 +82,7 @@ function bindLazySelects(el) {
 const ROUTES = {
   '': ['לוח בקרה', pageDashboard, '🏠'],
   'todo': ['מה צריך לעשות', pageTodo, '⏰'],
+  'inbox': ['תיבת קליטה', pageInbox, '📥'],
   'sales': ['הכנסות וחשבוניות', (el) => pageDocs(el, 'sale'), '🧾'],
   'expenses': ['הוצאות', (el) => pageDocs(el, 'purchase'), '🛒'],
   'bank': ['בנק ואשראי', pageBank, '🏦'],
@@ -89,6 +90,7 @@ const ROUTES = {
   'payroll': ['שכר ועובדים', pagePayroll, '👥'],
   'reports': ['דוחות', pageReports, '📊'],
   'journal': ['פקודות יומן', pageJournal, '📒'],
+  'connections': ['חיבורים', pageConnections, '🔌'],
   'settings': ['הגדרות', pageSettings, '⚙️'],
 };
 window.addEventListener('hashchange', () => render());
@@ -105,7 +107,7 @@ async function render() {
       <select id="company-select">${state.companies.map(c => `<option value="${c.id}" ${c.id === state.cid ? 'selected' : ''}>${e(c.name)}${c.active ? '' : ' (לא פעילה)'}</option>`).join('')}
         <option value="new">+ חברה חדשה…</option></select>
       <nav>${Object.entries(ROUTES).map(([k, [t, , ic]]) => (k === 'reports' ? '<div class="sep"></div>' : '') +
-        `<a href="#/${k}" class="${k === route ? 'active' : ''}"><span>${ic}</span>${t}${k === 'todo' && overdue ? `<span class="badge">${overdue}</span>` : ''}</a>`).join('')}
+        `<a href="#/${k}" class="${k === route ? 'active' : ''}"><span>${ic}</span>${t}${k === 'todo' && overdue ? `<span class="badge">${overdue}</span>` : ''}${k === 'inbox' && state._inbox ? `<span class="badge">${state._inbox}</span>` : ''}</a>`).join('')}
         <div class="sep"></div><a id="logout">↩ יציאה</a></nav>
     </aside>
     <main class="main"><div id="upd"></div><div id="page"><div class="muted">טוען…</div></div></main></div>`;
@@ -145,6 +147,7 @@ async function boot() {
     await loadCompanies(); await loadAccounts();
     try { state.features = await api('/api/features'); } catch { state.features = {}; }
     try { const d = await api('/api/deadlines?months=12'); state._overdue = d.filter(x => x.overdue).length; } catch { }
+    try { state._inbox = (await api('/api/inbox/counts')).new || 0; } catch { }
     if (state.features && state.features.updates) api('/api/update').then(u => { state.update = u; showUpdateBanner(); }).catch(() => { });
   }
   render();
@@ -800,3 +803,191 @@ async function pageSettings(el) {
 }
 
 boot().catch(fail);
+
+// ---------- תיבת קליטה ----------
+const INBOX_KIND = { purchase_invoice: 'חשבונית ספק', purchase_credit: 'זיכוי מספק', receipt: 'קבלה', work_order: 'הזמנת עבודה / הצעת מחיר', other: 'אחר' };
+async function pageInbox(el) {
+  const q = new URLSearchParams(location.hash.split('?')[1] || '');
+  const status = q.get('s') || 'new';
+  const [items, counts] = await Promise.all([api(`/api/inbox?status=${status}`), api('/api/inbox/counts')]);
+  state._inbox = counts.new || 0;
+  const ai = state.features && state.features.ai;
+  el.innerHTML = `<div class="row between"><h1>תיבת קליטה</h1>
+      <div class="row"><a class="btn ${status === 'new' ? 'primary' : ''}" href="#/inbox?s=new">ממתין (${counts.new || 0})</a>
+      <a class="btn ${status === 'done' ? 'primary' : ''}" href="#/inbox?s=done">טופל (${counts.done || 0})</a>
+      <a class="btn ${status === 'ignored' ? 'primary' : ''}" href="#/inbox?s=ignored">הוסתר (${counts.ignored || 0})</a></div></div>
+    <div class="card" id="drop" style="border:2px dashed #94a3b8;text-align:center;padding:22px;cursor:pointer">
+      <b>גרור לכאן חשבוניות, קבלות והזמנות (PDF או תמונה)</b> — אפשר הרבה קבצים בבת אחת, גם מהעבר.<br>
+      <span class="muted small">או לחץ כאן לבחירת קבצים. מסמכים מהמייל נכנסים לכאן לבד (מגדירים בדף "חיבורים").</span>
+      <input type="file" id="upf" multiple accept=".pdf,image/*" style="display:none"></div>
+    ${ai ? '' : '<div class="alert info small">טיפ: בדף "חיבורים" אפשר להפעיל קריאה אוטומטית — התוכנה תמלא לבד ספק, סכום, מע"מ וחברה.</div>'}
+    <div class="card">${items.length ? `<table class="tbl"><thead><tr><th>התקבל</th><th>מקור</th><th>קובץ</th><th>חברה</th><th>מה זה</th><th>ספק</th><th>סכום</th><th></th></tr></thead><tbody>
+      ${items.map(it => { const x = it.extracted || {}; return `<tr>
+        <td>${fmtDate((it.received_at || '').slice(0, 10))}</td>
+        <td>${it.source === 'email' ? '📧 ' + e((it.from_addr || '').replace(/<.*>/, '').slice(0, 25)) : it.source === 'folder' ? '📁' : '⬆'}</td>
+        <td><a href="/api/inbox/${it.id}/file" target="_blank">${e((it.original_name || '').slice(0, 40))}</a></td>
+        <td>${e(it.company_name || '—')}</td>
+        <td>${e(INBOX_KIND[it.kind] || (it.extract_error ? '⚠ לא נקרא' : ai && status === 'new' ? 'נקרא…' : '—'))}</td>
+        <td>${e(x.supplier_name || '')}</td><td>${x.total ? money(Math.round(x.total * 100)) : ''}</td>
+        <td class="nowrap">${status === 'new' ? `<button class="primary small" data-open="${it.id}">טפל</button> <button class="small" data-ign="${it.id}">הסתר</button>`
+          : it.document_id ? `<a class="small" onclick="viewDocOf(${it.company_id},${it.document_id})">ההוצאה</a>` : `<button class="small" data-res="${it.id}">החזר לטיפול</button>`}</td></tr>`; }).join('')}
+      </tbody></table>` : `<div class="empty">${status === 'new' ? 'אין מסמכים שמחכים. 🎉' : 'אין כאן כלום.'}</div>`}</div>`;
+  const upf = $('#upf', el), drop = $('#drop', el);
+  const send = async (files) => {
+    if (!files.length) return;
+    const fd = new FormData(); [...files].forEach(f => fd.append('files', f));
+    drop.innerHTML = `<b>מעלה ${files.length} קבצים…</b>`;
+    try { const r = await api('/api/inbox/upload', { method: 'POST', body: fd }); toast(`נוספו ${r.added} מסמכים${r.dup ? ` · ${r.dup} כבר היו` : ''}${r.skipped ? ` · ${r.skipped} לא נתמכו` : ''}`); }
+    catch (ex) { fail(ex); }
+    render();
+  };
+  drop.onclick = () => upf.click(); upf.onchange = () => send(upf.files);
+  drop.ondragover = (ev) => { ev.preventDefault(); drop.style.background = '#eff6ff'; };
+  drop.ondragleave = () => { drop.style.background = ''; };
+  drop.ondrop = (ev) => { ev.preventDefault(); send(ev.dataTransfer.files); };
+  $$('[data-ign]', el).forEach(b => b.onclick = async () => { await post(`/api/inbox/${b.dataset.ign}/ignore`); render(); });
+  $$('[data-res]', el).forEach(b => b.onclick = async () => { try { await post(`/api/inbox/${b.dataset.res}/restore`); render(); } catch (ex) { fail(ex); } });
+  $$('[data-open]', el).forEach(b => b.onclick = () => inboxModal(items.find(i => i.id == b.dataset.open)));
+  // רענון אוטומטי כל עוד יש מסמכים שעוד נקראים
+  if (ai && status === 'new' && items.some(i => !i.extracted && !i.extract_error)) setTimeout(() => { if (location.hash.startsWith('#/inbox')) render(); }, 8000);
+}
+
+async function viewDocOf(companyId, docId) {
+  if (state.cid !== companyId) { state.cid = companyId; localStorage.setItem('cid', companyId); await loadAccounts(); }
+  location.hash = '#/expenses'; setTimeout(() => viewDoc(docId), 300);
+}
+
+async function inboxModal(it) {
+  const x = it.extracted || {};
+  let companyId = it.company_id || state.cid;
+  const isImg = /^image\//.test(it.mime);
+  const preview = isImg ? `<img src="/api/inbox/${it.id}/file" style="max-width:100%;max-height:70vh;border:1px solid #e2e8f0">`
+    : `<iframe src="/api/inbox/${it.id}/file" style="width:100%;height:70vh;border:1px solid #e2e8f0"></iframe>`;
+  const accFor = async (cid) => api(`/api/c/${cid}/accounts`);
+  let accounts = companyId ? await accFor(companyId) : [];
+  const accOpts = (sel) => '<option value="">— בחר סוג הוצאה —</option>' + accounts.filter(a => a.active && (['cogs', 'expense', 'finance', 'other'].includes(a.type) || a.role === 'fixed_assets'))
+    .map(a => `<option value="${a.id}" ${a.id == sel ? 'selected' : ''}>${e(a.code)} · ${e(a.name)}</option>`).join('');
+  modal('טיפול במסמך', `<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+    <div>${preview}</div>
+    <div><form id="xf" class="form">
+      <label class="f full">לאיזו חברה<select name="company_id" required><option value="">— בחר —</option>${state.companies.map(c => `<option value="${c.id}" ${c.id == companyId ? 'selected' : ''}>${e(c.name)}</option>`).join('')}</select></label>
+      <label class="f full">מה זה<select name="kind">${Object.entries(INBOX_KIND).map(([k, l]) => `<option value="${k}" ${k === (it.kind || 'purchase_invoice') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <div id="docfields" class="form" style="grid-column:1/-1">
+        <label class="f">ספק<input name="contact_name" value="${e(x.supplier_name)}"></label>
+        <label class="f">ח.פ ספק<input name="contact_tax_id" value="${e(x.supplier_tax_id)}"></label>
+        <label class="f">תאריך<input type="date" name="date" value="${e(x.date || (it.received_at || '').slice(0, 10))}"></label>
+        <label class="f">מספר חשבונית<input name="number" value="${e(x.invoice_number)}"></label>
+        <label class="f">סכום כולל מע"מ<input name="total" type="number" step="0.01" value="${e(x.total)}"></label>
+        <label class="f">מתוכו מע"מ<input name="vat" type="number" step="0.01" value="${e(x.vat)}"></label>
+        <label class="f full">סוג ההוצאה<select name="account_id">${accOpts(x.account_id)}</select></label>
+        <label class="f">קיזוז מע"מ<select name="vat_deductible_pct">${VAT_DED.map(([v, l]) => `<option value="${v}" ${Number(v) === Number(x.vat_deductible_pct ?? 100) ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label class="f">מספר הקצאה<input name="allocation_number" value="${e(x.allocation_number)}"></label>
+        <label class="f full">תיאור<input name="description" value="${e(x.description)}"></label>
+      </div>
+      <label class="f full">הערה<input name="note" value="${e(it.note)}" placeholder="למשל: פרויקט, מספר הזמנה"></label>
+      ${it.subject ? `<div class="full muted small">מהמייל: ${e(it.subject)}</div>` : ''}
+      ${it.extract_error ? `<div class="full alert bad small">הקריאה האוטומטית נכשלה: ${e(it.extract_error)}</div>` : ''}
+    </form>
+    <div class="actions"><button class="primary" id="ok">אשר</button>${state.features && state.features.ai ? '<button id="reread">✨ קרא שוב</button>' : ''}<button data-close>סגור</button></div></div></div>`, {
+    wide: true, onOpen: (m, close) => {
+      const f = $('#xf', m);
+      const sync = () => { $('#docfields', m).style.display = ['purchase_invoice', 'purchase_credit'].includes(f.kind.value) ? '' : 'none'; $('#ok', m).textContent = ['purchase_invoice', 'purchase_credit'].includes(f.kind.value) ? 'אשר ורשום הוצאה' : 'אשר ושמור בארכיון'; };
+      f.kind.onchange = sync; sync();
+      f.company_id.onchange = async () => { companyId = Number(f.company_id.value); accounts = companyId ? await accFor(companyId) : []; f.account_id.innerHTML = accOpts(null); };
+      if ($('#reread', m)) $('#reread', m).onclick = async () => { try { await post(`/api/inbox/${it.id}/extract`); close(); toast('נקרא מחדש'); render(); } catch (ex) { fail(ex); } };
+      $('#ok', m).onclick = async () => {
+        const d = formData(f);
+        if (!d.company_id) return toast('בחר חברה', true);
+        const body = { company_id: Number(d.company_id), kind: d.kind, note: d.note };
+        if (['purchase_invoice', 'purchase_credit'].includes(d.kind)) {
+          if (!d.contact_name || !d.total || !d.account_id || !d.date) return toast('מלא ספק, תאריך, סכום וסוג הוצאה', true);
+          body.document = { contact_name: d.contact_name, contact_tax_id: d.contact_tax_id, date: d.date, number: d.number, total: d.total, account_id: d.account_id,
+            vat_deductible_pct: d.vat_deductible_pct, allocation_number: d.allocation_number, description: d.description || d.note };
+          if (d.vat !== '') body.document.vat = d.vat;
+        }
+        try { await post(`/api/inbox/${it.id}/approve`, body); close(); toast('אושר'); render(); } catch (ex) { fail(ex); }
+      };
+    }
+  });
+}
+
+// ---------- חיבורים ----------
+async function pageConnections(el) {
+  const { connections, ai } = await api('/api/connections');
+  const mails = connections.filter(c => c.type === 'imap');
+  el.innerHTML = `<h1>חיבורים</h1>
+  <div class="grid2">
+    <div class="card"><h2>📧 מייל — קליטת חשבוניות אוטומטית</h2>
+      <p class="muted small">התוכנה בודקת את התיבה כל 10 דקות ומעבירה כל PDF או תמונה שמצורפים למייל ל"תיבת קליטה". מומלץ תיבה ייעודית (למשל invoices@…) ולבקש מהספקים לשלוח אליה.</p>
+      ${mails.map(c => `<div class="card" style="margin:8px 0"><div class="row between"><b>${e(c.name)}</b><span class="${c.active ? 'ok' : 'muted'}">${c.active ? '● פעיל' : 'מושהה'}</span></div>
+        <div class="muted small">${e(c.config.user || '')} · תיקייה: ${e(c.config.folder || 'INBOX')}${c.last_run ? ` · נבדק ${e(c.last_run)}: ${e(c.last_status || '')}` : ''}</div>
+        <div class="row" style="margin-top:8px"><button class="small primary" data-sync="${c.id}">בדוק עכשיו</button><button class="small" data-edit="${c.id}">ערוך</button><button class="small" data-del="${c.id}">מחק</button></div></div>`).join('') || '<div class="muted">אין עדיין תיבת מייל מחוברת.</div>'}
+      <button class="primary" id="addmail" style="margin-top:10px">+ חבר תיבת מייל</button></div>
+
+    <div class="card"><h2>✨ קריאה אוטומטית של חשבוניות</h2>
+      <p class="muted small">כשמופעל, התוכנה קוראת כל מסמך שנכנס וממלאת לבד: ספק, סכום, מע"מ, תאריך, סוג הוצאה ולאיזו חברה הוא שייך. נדרש מפתח של Claude (עלות של אגורות לחשבונית).</p>
+      <div class="${ai.enabled ? 'ok' : 'muted'}">${ai.enabled ? '● מופעל' : 'לא מופעל'}</div>
+      ${ai.fromEnv ? '' : `<form id="aif" class="row" style="margin-top:8px"><input name="key" type="password" placeholder="sk-ant-…" style="flex:1"><button class="primary">שמור</button></form>`}</div>
+
+    <div class="card"><h2>🏦 בנקים וכרטיסי אשראי</h2>
+      <p class="muted small">מורידים מאתר הבנק / חברת האשראי קובץ אקסל של התנועות ומעלים במסך "בנק ואשראי". התוכנה מזהה כפילויות, ומסווגת לבד לפי מה שלמדה.</p>
+      <p class="muted small">חיבור ישיר לבנק אפשרי רק דרך חברה בעלת רישיון "בנקאות פתוחה" (בתשלום חודשי) — אפשר להוסיף בהמשך.</p>
+      <a class="btn" href="#/bank">למסך הבנק</a></div>
+
+    <div class="card"><h2>📒 רואה חשבון / חשבשבת</h2>
+      <p class="muted small">ייבוא: קובץ "מבנה אחיד" (BKMVDATA) מכל תוכנה רשומה — כל ההיסטוריה נכנסת.<br>ייצוא: קובץ מבנה אחיד לרואה החשבון, מתוך מסך הדוחות.</p>
+      <div class="row"><a class="btn" href="#/settings?t=import">ייבוא</a><a class="btn" href="#/reports">ייצוא לרו"ח</a></div></div>
+  </div>`;
+  $('#addmail', el).onclick = () => mailModal();
+  $$('[data-edit]', el).forEach(b => b.onclick = () => mailModal(mails.find(c => c.id == b.dataset.edit)));
+  $$('[data-del]', el).forEach(b => b.onclick = async () => { if (!confirmInline(b)) return; await del(`/api/connections/${b.dataset.del}`); render(); });
+  $$('[data-sync]', el).forEach(b => b.onclick = async () => {
+    b.disabled = true; b.textContent = 'בודק…';
+    try { const r = await post(`/api/connections/${b.dataset.sync}/sync`); toast(`נבדקו ${r.scanned} מיילים · נוספו ${r.added} מסמכים`); } catch (ex) { fail(ex); }
+    render();
+  });
+  if ($('#aif', el)) $('#aif', el).onsubmit = async (ev) => {
+    ev.preventDefault(); try { const r = await put('/api/settings/ai', { key: ev.target.key.value }); state.features.ai = r.enabled; toast(r.enabled ? 'הקריאה האוטומטית הופעלה' : 'נשמר'); render(); } catch (ex) { fail(ex); }
+  };
+}
+
+// כפתור מחיקה בשתי לחיצות (בלי חלון קופץ)
+function confirmInline(b) {
+  if (b.dataset.armed) return true;
+  b.dataset.armed = 1; const t = b.textContent; b.textContent = 'בטוח? לחץ שוב'; b.classList.add('danger');
+  setTimeout(() => { delete b.dataset.armed; b.textContent = t; b.classList.remove('danger'); }, 4000);
+  return false;
+}
+
+function mailModal(c) {
+  const cfg = (c && c.config) || { provider: 'gmail', folder: 'INBOX' };
+  modal(c ? 'עריכת תיבת מייל' : 'חיבור תיבת מייל', `<form id="mf" class="form">
+    <label class="f full">שם (לזיהוי)<input name="name" required value="${e(c ? c.name : 'חשבוניות')}"></label>
+    <label class="f">ספק המייל<select name="provider"><option value="gmail" ${cfg.provider === 'gmail' ? 'selected' : ''}>Gmail</option><option value="outlook" ${cfg.provider === 'outlook' ? 'selected' : ''}>Outlook / Office 365</option><option value="other" ${cfg.provider === 'other' ? 'selected' : ''}>אחר</option></select></label>
+    <label class="f">כתובת המייל<input name="user" required value="${e(cfg.user)}" dir="ltr"></label>
+    <label class="f">סיסמת אפליקציה<input name="pass" type="password" required value="${e(cfg.pass)}" dir="ltr"></label>
+    <label class="f">תיקייה / תווית<input name="folder" value="${e(cfg.folder || 'INBOX')}" dir="ltr"></label>
+    <label class="f other">שרת IMAP<input name="host" value="${e(cfg.host)}" dir="ltr"></label>
+    <label class="f other">פורט<input name="port" value="${e(cfg.port || 993)}" dir="ltr"></label>
+    <label class="f">לקלוט מיילים מתאריך<input type="date" name="since" value="${e(cfg.since || new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10))}"></label>
+    <label class="f">שייך תמיד לחברה (לא חובה)<select name="company_id"><option value="">— לפי המסמך —</option>${state.companies.map(x => `<option value="${x.id}" ${x.id == cfg.company_id ? 'selected' : ''}>${e(x.name)}</option>`).join('')}</select></label>
+    <div class="full alert info small"><b>ב-Gmail:</b> נכנסים ל-myaccount.google.com ← אבטחה ← "סיסמאות אפליקציה", יוצרים סיסמה בשם "חשבון" ומדביקים כאן (16 אותיות). צריך שאימות דו-שלבי יהיה מופעל. הסיסמה נשמרת רק במחשב הזה.</div>
+  </form><div class="actions"><button class="primary" id="msave">שמור ובדוק חיבור</button><button data-close>ביטול</button></div>`, {
+    wide: true, onOpen: (m, close) => {
+      const f = $('#mf', m);
+      const tog = () => $$('.other', m).forEach(x => x.style.display = f.provider.value === 'other' ? '' : 'none'); f.provider.onchange = tog; tog();
+      $('#msave', m).onclick = async () => {
+        if (!f.reportValidity()) return;
+        const d = formData(f); const config = { provider: d.provider, user: d.user, pass: d.pass, folder: d.folder || 'INBOX', since: d.since, company_id: d.company_id ? Number(d.company_id) : null };
+        if (d.provider === 'other') { config.host = d.host; config.port = d.port; }
+        try {
+          let id = c && c.id;
+          if (id) await put(`/api/connections/${id}`, { name: d.name, config }); else id = (await post('/api/connections', { type: 'imap', name: d.name, config })).id;
+          $('#msave', m).textContent = 'בודק חיבור…';
+          await post(`/api/connections/${id}/test`);
+          close(); toast('החיבור עובד ✔ המיילים ייקלטו תוך כמה דקות'); render();
+        } catch (ex) { fail(ex); $('#msave', m).textContent = 'שמור ובדוק חיבור'; }
+      };
+    }
+  });
+}

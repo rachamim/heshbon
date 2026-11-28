@@ -15,6 +15,8 @@ const K = require('./src/bkmv');
 const taxparams = require('./src/taxparams');
 const X = require('./src/bkmv-export');
 const AI = require('./src/ai');
+const IN = require('./src/inbox');
+const MAIL = require('./src/mail');
 
 function createApp(db) {
   const app = express();
@@ -179,6 +181,77 @@ function createApp(db) {
   // ---------- מסמכים ----------
   app.get('/api/c/:cid/documents', h((req) => D.listDocuments(db, cid(req), req.query)));
   app.get('/api/features', h(() => ({ ai: AI.enabled(), version: require('./package.json').version, updates: !!process.env.HESHBON_BASE })));
+
+  AI.setKeyGetter(() => getSetting('anthropic_api_key'));
+
+  // ---------- תיבת קליטה ----------
+  app.get('/api/inbox', h((req) => IN.list(db, { status: req.query.status || 'new', company_id: req.query.company_id ? Number(req.query.company_id) : null })));
+  app.get('/api/inbox/counts', h(() => IN.counts(db)));
+  app.post('/api/inbox/upload', upload.array('files', 200), h((req) => {
+    let added = 0, dup = 0, skipped = 0;
+    for (const f of req.files || []) {
+      if (!IN.ACCEPT.test(f.originalname) && !/^(application\/pdf|image\/)/.test(f.mimetype)) { skipped++; continue; }
+      const id = IN.addFile(db, FILES, { buffer: f.buffer, name: Buffer.from(f.originalname, 'latin1').toString('utf8'), mime: f.mimetype, source: 'upload', company_id: req.body.company_id ? Number(req.body.company_id) : null });
+      if (id) added++; else dup++;
+    }
+    IN.extractPending(db, FILES, AI).catch(() => { });
+    return { added, dup, skipped };
+  }));
+  app.get('/api/inbox/:id/file', (req, res) => {
+    const it = db.prepare('SELECT file_name, mime FROM inbox_items WHERE id = ?').get(req.params.id);
+    if (!it) return res.status(404).send('לא נמצא');
+    res.type(it.mime || 'application/octet-stream').sendFile(path.join(FILES, path.basename(it.file_name)));
+  });
+  app.put('/api/inbox/:id', h((req) => { IN.update(db, Number(req.params.id), req.body); return { ok: true }; }));
+  app.post('/api/inbox/:id/approve', h((req) => IN.approve(db, Number(req.params.id), req.body)));
+  app.post('/api/inbox/:id/ignore', h((req) => { IN.ignore(db, Number(req.params.id)); return { ok: true }; }));
+  app.post('/api/inbox/:id/restore', h((req) => { IN.restore(db, Number(req.params.id)); return { ok: true }; }));
+  app.post('/api/inbox/:id/extract', h(async (req) => {
+    if (!AI.enabled()) throw L.httpErr(400, 'קריאה אוטומטית לא מופעלת. הוסף מפתח בדף "חיבורים".');
+    db.prepare('UPDATE inbox_items SET extract_error = NULL WHERE id = ?').run(req.params.id);
+    return (await IN.extract(db, FILES, AI, Number(req.params.id))) || { error: (db.prepare('SELECT extract_error FROM inbox_items WHERE id = ?').get(req.params.id) || {}).extract_error };
+  }));
+
+  // ---------- חיבורים ----------
+  const pubConn = (c) => { const cfg = JSON.parse(c.config || '{}'); if (cfg.pass) cfg.pass = '••••••••'; return { ...c, config: cfg, state: undefined }; };
+  app.get('/api/connections', h(() => ({
+    connections: db.prepare('SELECT * FROM connections ORDER BY id').all().map(pubConn),
+    ai: { enabled: AI.enabled(), fromEnv: !!process.env.ANTHROPIC_API_KEY },
+  })));
+  app.post('/api/connections', h((req) => {
+    const b = req.body; if (!b.type || !b.name) throw L.httpErr(400, 'חסר סוג או שם');
+    const r = db.prepare('INSERT INTO connections(type, name, config) VALUES (?,?,?)').run(b.type, b.name, JSON.stringify(b.config || {}));
+    return { id: Number(r.lastInsertRowid) };
+  }));
+  app.put('/api/connections/:id', h((req) => {
+    const c = db.prepare('SELECT * FROM connections WHERE id = ?').get(req.params.id); if (!c) throw L.httpErr(404, 'לא נמצא');
+    const old = JSON.parse(c.config || '{}'); const cfg = { ...old, ...(req.body.config || {}) };
+    if (req.body.config && req.body.config.pass === '••••••••') cfg.pass = old.pass;
+    db.prepare('UPDATE connections SET name = ?, config = ?, active = ? WHERE id = ?').run(req.body.name || c.name, JSON.stringify(cfg), req.body.active === undefined ? c.active : (req.body.active ? 1 : 0), c.id);
+    return { ok: true };
+  }));
+  app.delete('/api/connections/:id', h((req) => { db.prepare('DELETE FROM connections WHERE id = ?').run(req.params.id); return { ok: true }; }));
+  app.post('/api/connections/:id/test', h(async (req) => {
+    const c = db.prepare('SELECT * FROM connections WHERE id = ?').get(req.params.id); if (!c) throw L.httpErr(404, 'לא נמצא');
+    try { return { ok: true, folders: await MAIL.test(c) }; } catch (e) { throw L.httpErr(400, 'החיבור נכשל: ' + (e.responseText || e.message)); }
+  }));
+  app.post('/api/connections/:id/sync', h(async (req) => {
+    const c = db.prepare('SELECT * FROM connections WHERE id = ?').get(req.params.id); if (!c) throw L.httpErr(404, 'לא נמצא');
+    try { const r = await MAIL.sync(db, FILES, c); IN.extractPending(db, FILES, AI).catch(() => { }); return r; }
+    catch (e) { db.prepare(`UPDATE connections SET last_run = datetime('now'), last_status = ? WHERE id = ?`).run('שגיאה: ' + e.message, c.id); throw L.httpErr(400, 'הבדיקה נכשלה: ' + (e.responseText || e.message)); }
+  }));
+  app.put('/api/settings/ai', h((req) => { setSetting('anthropic_api_key', String(req.body.key || '').trim()); return { enabled: AI.enabled() }; }));
+
+  // סנכרון אוטומטי כל 10 דקות (רק כשהשרת רץ באמת)
+  app.startScheduler = () => {
+    const tick = async () => {
+      for (const c of db.prepare(`SELECT * FROM connections WHERE type = 'imap' AND active = 1`).all()) {
+        try { await MAIL.sync(db, FILES, c); } catch (e) { db.prepare(`UPDATE connections SET last_run = datetime('now'), last_status = ? WHERE id = ?`).run('שגיאה: ' + e.message, c.id); }
+      }
+      try { await IN.extractPending(db, FILES, AI); } catch { }
+    };
+    setTimeout(tick, 15000); setInterval(tick, 10 * 60 * 1000);
+  };
 
   // ---------- עדכון אוטומטי ----------
   app.get('/api/update', h(async () => {
@@ -345,7 +418,8 @@ if (require.main === module) {
   const db = DB.open();
   autoBackup(db); setInterval(() => autoBackup(db), 24 * 3600 * 1000);
   const port = Number(process.env.PORT || 3000);
-  createApp(db).listen(port, process.env.HOST || '0.0.0.0', () => console.log(`הנהלת חשבונות פועלת: http://localhost:${port}`));
+  const appInst = createApp(db); appInst.startScheduler();
+  appInst.listen(port, process.env.HOST || '0.0.0.0', () => console.log(`הנהלת חשבונות פועלת: http://localhost:${port}`));
 }
 
 module.exports = { createApp };
