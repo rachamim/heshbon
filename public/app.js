@@ -443,7 +443,7 @@ async function pageBank(el) {
     <div class="grid c3">${banks.map(b => `<div class="card"><div class="row between"><b>${b.kind === 'bank' ? '🏦' : '💳'} ${e(b.name)}</b><span class="muted small">${e([b.bank, b.branch, b.number].filter(Boolean).join('-'))}</span></div>
       <div class="stat" style="margin:8px 0">יתרה בספרים<b>${money(b.kind === 'bank' ? b.balance : -b.balance)}</b></div>
       ${b.pending ? `<span class="pill warn">${b.pending} מחכות לשיוך</span>` : '<span class="pill ok">הכל משויך</span>'}
-      <div class="row" style="margin-top:10px"><button class="primary small" data-imp="${b.id}">⬆ ייבוא קובץ</button><button class="small" data-rec="${b.id}">התאמת בנק</button></div></div>`).join('') || '<div class="card empty">אין עדיין חשבונות. הוסף חשבון בנק או כרטיס אשראי.</div>'}</div>
+      <div class="row" style="margin-top:10px"><button class="primary small" data-sync="${b.id}">🔄 משוך מהבנק</button><button class="small" data-imp="${b.id}">⬆ ייבוא קובץ</button><button class="small" data-rec="${b.id}">התאמת בנק</button></div></div>`).join('') || '<div class="card empty">אין עדיין חשבונות. הוסף חשבון בנק או כרטיס אשראי.</div>'}</div>
     <div class="card"><div class="row between"><div class="tabs" style="margin:0;border:0">${[['new', 'לשיוך'], ['posted', 'משויכות'], ['ignored', 'הוסתרו']].map(([k, l]) => `<a class="${status === k ? 'active' : ''}" href="#/bank?s=${k}">${l}</a>`).join('')}</div>
       ${status === 'new' && txns.some(t => t.suggestion && t.suggestion.confidence === 'high') ? `<button class="primary" id="auto">✓ שייך אוטומטית את ${txns.filter(t => t.suggestion && t.suggestion.confidence === 'high').length} ההצעות הבטוחות</button>` : ''}</div>
     ${txns.length ? `<div class="table-wrap"><table><tr><th>תאריך</th><th>חשבון</th><th>תיאור</th><th>סכום</th>${status === 'new' ? '<th style="width:38%">שיוך</th><th></th>' : '<th></th>'}</tr>
@@ -464,6 +464,7 @@ async function pageBank(el) {
     onOpen: (m, close) => $('#s', m).onclick = async () => { const f = $('#bf', m); if (!f.reportValidity()) return; try { await post(C('/bank-accounts'), formData(f)); await loadAccounts(); close(); render(); } catch (ex) { fail(ex); } }
   });
   $$('[data-imp]', el).forEach(b => b.onclick = () => importModal(Number(b.dataset.imp)));
+  $$('[data-sync]', el).forEach(b => b.onclick = () => bankSyncModal(Number(b.dataset.sync)));
   $$('[data-rec]', el).forEach(b => b.onclick = async () => {
     const r = await api(C(`/bank-accounts/${b.dataset.rec}/reconcile`));
     modal(`התאמת בנק · ${e(r.bank.name)}`, r.statementDate ? `<div class="grid c3"><div class="stat">יתרה בדף הבנק (${fmtDate(r.statementDate)})<b>${money(r.statementBalance)}</b></div>
@@ -1280,4 +1281,39 @@ async function waCard(box) {
     await put('/api/whatsapp/settings', { chats, pdfFromAll: $('#wapdf', box).checked, mode: $('#waall', box).checked ? 'all' : 'selected' }); toast('נשמר');
   };
   if (['qr', 'connecting', 'reconnecting'].includes(w.state)) setTimeout(re, 2500);
+}
+
+
+// ---------- משיכה ישירה מהבנק ----------
+async function bankSyncModal(bankId) {
+  const [providers, accts] = await Promise.all([api('/api/bank-providers'), api(C('/bank-accounts'))]);
+  const ba = accts.find(a => a.id === bankId) || {};
+  const guess = ba.provider || (/פועלים/.test(ba.name) ? 'hapoalim' : /לאומי/.test(ba.name) ? 'leumi' : /דיסקונט/.test(ba.name) ? 'discount' : /מזרחי/.test(ba.name) ? 'mizrahi' : /ישראכרט/.test(ba.name) ? 'isracard' : /מקס/.test(ba.name) ? 'max' : /כאל/.test(ba.name) ? 'visaCal' : 'hapoalim');
+  const fieldsHtml = (p) => providers[p].fields.map(([k, l]) => `<label class="f">${e(l)}<input name="${k}" type="${k === 'password' ? 'password' : 'text'}" autocomplete="${k === 'password' ? 'current-password' : 'username'}" dir="ltr" required></label>`).join('');
+  modal(`משיכת תנועות · ${e(ba.name || '')} ${e(ba.number || '')}`, `<form id="bsf" class="form">
+      <label class="f full">בנק / חברת אשראי<select name="provider">${Object.entries(providers).map(([k, p]) => `<option value="${k}" ${k === guess ? 'selected' : ''}>${e(p.name)}</option>`).join('')}</select></label>
+      <div id="bsfields" class="form full" style="grid-column:1/-1">${fieldsHtml(guess)}</div>
+      <div class="full alert info small">🔒 פרטי הכניסה <b>לא נשמרים</b> — הם משמשים רק לכניסה הזו ונמחקים מיד. המשיכה לוקחת חצי דקה עד שתיים.<br>חשבון עסקי שדורש קוד SMS — עדיין לא נתמך; במקרה כזה משתמשים בייבוא קובץ.</div>
+      <div id="bsst" class="full"></div></form>
+    <div class="actions"><button class="primary" id="bsgo">משוך תנועות</button><button data-close>סגור</button></div>`, {
+    wide: true, onOpen: (m, close) => {
+      const f = $('#bsf', m);
+      f.provider.onchange = () => { $('#bsfields', m).innerHTML = fieldsHtml(f.provider.value); };
+      $('#bsgo', m).onclick = async () => {
+        if (!f.reportValidity()) return;
+        const d = formData(f); const credentials = {}; providers[d.provider].fields.forEach(([k]) => credentials[k] = d[k]);
+        $$('#bsfields input', m).forEach(i => i.value = ''); // לא משאירים את הסיסמה במסך
+        const st = $('#bsst', m); const btn = $('#bsgo', m); btn.disabled = true;
+        try {
+          const { id } = await post(C(`/bank-accounts/${bankId}/sync`), { provider: d.provider, credentials });
+          for (let i = 0; i < 120; i++) {
+            const j = await api(`/api/bank-sync/${id}`);
+            st.innerHTML = `<div class="alert ${j.state === 'error' ? 'bad' : j.state === 'done' ? 'ok' : 'info'}">${e(j.state === 'error' ? 'נכשל: ' + j.error : j.step)}</div>`;
+            if (j.state !== 'running') { btn.disabled = false; if (j.state === 'done') { toast(j.step); setTimeout(() => { close(); render(); }, 1500); } return; }
+            await new Promise(r => setTimeout(r, 2000));
+          }
+        } catch (ex) { fail(ex); btn.disabled = false; }
+      };
+    }
+  });
 }

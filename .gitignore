@@ -2,3 +2,4 @@ data/
 backups/
 *.db
 *.db-*
+node_modules/

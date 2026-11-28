@@ -351,6 +351,8 @@ function open(file) {
   // הרחבות סכמה לגרסאות קודמות
   const cols = db.prepare('PRAGMA table_info(companies)').all().map(c => c.name);
   if (!cols.includes('start_date')) db.exec('ALTER TABLE companies ADD COLUMN start_date TEXT');
+  const bcols = db.prepare('PRAGMA table_info(bank_accounts)').all().map(c => c.name);
+  if (!bcols.includes('provider')) db.exec('ALTER TABLE bank_accounts ADD COLUMN provider TEXT');
   require('./taxparams').seed(db);
   return db;
 }

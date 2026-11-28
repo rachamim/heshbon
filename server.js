@@ -22,6 +22,7 @@ const CF = require('./src/cashflow');
 const SH = require('./src/sheets');
 const RP = require('./src/reports');
 const WA = require('./src/whatsapp');
+const BS = require('./src/banksync');
 
 function createApp(db) {
   const app = express();
@@ -332,6 +333,15 @@ function createApp(db) {
       res.send(r.text);
     } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
   });
+
+  // ---------- משיכה ישירה מהבנק (הסיסמה לא נשמרת) ----------
+  app.get('/api/bank-providers', h(() => BS.PROVIDERS));
+  app.post('/api/c/:cid/bank-accounts/:id/sync', h((req) => {
+    const c = cid(req); const b = req.body || {};
+    db.prepare('UPDATE bank_accounts SET provider = ? WHERE id = ? AND company_id = ?').run(b.provider, req.params.id, c);
+    return BS.startSync(db, { companyId: c, bankAccountId: Number(req.params.id), provider: b.provider, credentials: b.credentials });
+  }));
+  app.get('/api/bank-sync/:job', h((req) => BS.getJob(req.params.job)));
 
   // ---------- ווטסאפ ----------
   const WA_DIR = path.join(path.dirname(process.env.DB_FILE || path.join(__dirname, 'data', 'heshbon.db')), 'whatsapp-auth');
