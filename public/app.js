@@ -108,7 +108,7 @@ async function render() {
   const overdue = state._overdue || 0;
   app.innerHTML = `<div class="layout">
     <aside class="side no-print">
-      <div class="logo">חשבון<small>הנהלת חשבונות פנימית${state.features && state.features.version ? ' · גרסה ' + e(state.features.version) : ''}</small></div>
+      <div class="logo">קולמוס חשבונות<small>הנהלת חשבונות פנימית${state.features && state.features.version ? ' · גרסה ' + e(state.features.version) : ''}</small></div>
       <select id="company-select">${state.companies.map(c => `<option value="${c.id}" ${c.id === state.cid ? 'selected' : ''}>${e(c.name)}${c.active ? '' : ' (לא פעילה)'}</option>`).join('')}
         ${state.user?.role === 'admin' ? '<option value="new">+ חברה חדשה…</option>' : ''}</select>
       <nav>${Object.entries(ROUTES).map(([k, [t, , ic]]) => (k === 'reports' ? '<div class="sep"></div>' : '') +
@@ -122,7 +122,7 @@ async function render() {
     state.cid = Number(ev.target.value); localStorage.setItem('cid', state.cid); await loadAccounts(); render();
   };
   $('#logout').onclick = async () => { await post('/api/logout'); state.authed = false; render(); };
-  document.title = `${title} · חשבון`;
+  document.title = `${title} · קולמוס חשבונות`;
   if (!state.cid && route !== '') { $('#page').innerHTML = `<div class="card empty">אין עדיין חברות. <a onclick="newCompanyModal()">הוסף חברה ראשונה</a></div>`; return; }
   try { await fn($('#page')); } catch (ex) { $('#page').innerHTML = `<div class="alert bad">${e(ex.message)}</div>`; }
 }
@@ -130,7 +130,7 @@ async function render() {
 function renderLogin(app) {
   const setup = state.needsSetup;
   app.innerHTML = `<div class="login"><div class="card">
-    <h1>חשבון · הנהלת חשבונות</h1>
+    <h1>קולמוס חשבונות</h1>
     <p class="muted">${setup ? 'כניסה ראשונה: צור את משתמש המנהל.' : 'כניסה למערכת'}</p>
     <form id="lf" class="grid">${setup ? '<input name="name" placeholder="השם שלך" required>' : ''}
     <input name="username" placeholder="שם משתמש" autocomplete="username" dir="ltr" ${setup ? 'required' : ''} autofocus>
