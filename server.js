@@ -48,14 +48,18 @@ function createApp(db) {
   const setSetting = (k, v) => db.prepare('INSERT INTO settings(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, v);
   const hash = (pw, salt) => crypto.scryptSync(pw, salt, 64).toString('hex');
   const cookieToken = (req) => (String(req.headers.cookie || '').match(/(?:^|;\s*)sid=([a-f0-9]+)/) || [])[1];
-  const isAuthed = (req) => { const t = cookieToken(req); return t && db.prepare('SELECT 1 FROM sessions WHERE token = ?').get(t); };
-  const startSession = (res) => {
+  const userOf = (req) => { const t = cookieToken(req); return t && db.prepare(`SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND u.active = 1`).get(t); };
+  const isAuthed = (req) => !!userOf(req);
+  const startSession = (res, userId) => {
     const t = crypto.randomBytes(24).toString('hex');
-    db.prepare('INSERT INTO sessions(token) VALUES (?)').run(t);
+    db.prepare('INSERT INTO sessions(token, user_id) VALUES (?,?)').run(t, userId);
     res.setHeader('Set-Cookie', `sid=${t}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${60 * 60 * 24 * 30}${CLOUD ? '; Secure' : ''}`);
   };
+  const minLen = CLOUD ? 10 : 6;
+  const hasUsers = () => !!db.prepare('SELECT 1 FROM users LIMIT 1').get();
+  const pub = (u) => u && ({ id: u.id, name: u.name, username: u.username, role: u.role, must_change: !!u.must_change });
 
-  app.get('/api/session', (req, res) => res.json({ authed: !!isAuthed(req), needsSetup: !getSetting('pw_hash'), cloud: CLOUD }));
+  app.get('/api/session', (req, res) => { const u = userOf(req); res.json({ authed: !!u, user: pub(u), needsSetup: !hasUsers(), cloud: CLOUD }); });
 
   // שחזור מסד נתונים מלא (העברה לענן / שחזור גיבוי) — רק עם מפתח סודי שמוגדר בשרת
   app.post('/api/admin/restore', multer({ storage: multer.memoryStorage(), limits: { fileSize: 500 * 1024 * 1024 } }).single('file'), (req, res) => {
@@ -68,33 +72,40 @@ function createApp(db) {
     setTimeout(() => process.exit(1), 300); // יציאה עם קוד שגיאה כדי שהשרת יעלה מחדש ומחליף את הקובץ לפני הפתיחה
   });
   app.post('/api/setup', (req, res) => {
-    if (getSetting('pw_hash')) return res.status(400).json({ error: 'כבר הוגדרה סיסמה' });
+    if (hasUsers()) return res.status(400).json({ error: 'כבר הוגדר משתמש' });
     // בענן: רק מי שיש לו את קישור ההתקנה (עם המפתח) יכול לקבוע את הסיסמה הראשונה
     if (CLOUD && process.env.SETUP_KEY && req.body.key !== process.env.SETUP_KEY) return res.status(403).json({ error: 'צריך את קישור ההתקנה שקיבלת' });
     const pw = String(req.body.password || '');
-    const minLen = CLOUD ? 10 : 6;
     if (pw.length < minLen) return res.status(400).json({ error: `סיסמה של ${minLen} תווים לפחות` });
     const salt = crypto.randomBytes(16).toString('hex');
-    setSetting('pw_salt', salt); setSetting('pw_hash', hash(pw, salt));
-    startSession(res); res.json({ ok: true });
+    const r = db.prepare(`INSERT INTO users(name, username, pw_salt, pw_hash, role) VALUES (?,?,?,?,'admin')`).run(String(req.body.name || 'מנהל'), String(req.body.username || 'admin').trim().toLowerCase(), salt, hash(pw, salt));
+    startSession(res, Number(r.lastInsertRowid)); res.json({ ok: true });
   });
   const attempts = new Map();
   app.post('/api/login', (req, res) => {
     const ip = req.ip; const a = attempts.get(ip) || { n: 0, t: Date.now() };
     if (a.n >= 8 && Date.now() - a.t < 15 * 60000) return res.status(429).json({ error: 'יותר מדי ניסיונות. נסה שוב בעוד רבע שעה.' });
-    const ok = getSetting('pw_hash') && crypto.timingSafeEqual(Buffer.from(hash(String(req.body.password || ''), getSetting('pw_salt')), 'hex'), Buffer.from(getSetting('pw_hash'), 'hex'));
-    if (!ok) { attempts.set(ip, { n: a.n + 1, t: a.n === 0 ? Date.now() : a.t }); return res.status(401).json({ error: 'סיסמה שגויה' }); }
-    attempts.delete(ip); startSession(res); res.json({ ok: true });
+    const username = String(req.body.username || 'admin').trim().toLowerCase() || 'admin';
+    const u = db.prepare('SELECT * FROM users WHERE username = ? AND active = 1').get(username);
+    const ok = u && crypto.timingSafeEqual(Buffer.from(hash(String(req.body.password || ''), u.pw_salt), 'hex'), Buffer.from(u.pw_hash, 'hex'));
+    if (!ok) { attempts.set(ip, { n: a.n + 1, t: a.n === 0 ? Date.now() : a.t }); return res.status(401).json({ error: 'שם משתמש או סיסמה שגויים' }); }
+    attempts.delete(ip); db.prepare(`UPDATE users SET last_login = datetime('now') WHERE id = ?`).run(u.id);
+    startSession(res, u.id); res.json({ ok: true, user: pub(u) });
   });
   app.post('/api/logout', (req, res) => { const t = cookieToken(req); if (t) db.prepare('DELETE FROM sessions WHERE token = ?').run(t); res.setHeader('Set-Cookie', 'sid=; Path=/; Max-Age=0'); res.json({ ok: true }); });
-  app.post('/api/password', (req, res, next) => {
-    if (!isAuthed(req)) return res.status(401).json({ error: 'נדרשת כניסה' });
-    const pw = String(req.body.password || ''); if (pw.length < 6) return res.status(400).json({ error: 'סיסמה של 6 תווים לפחות' });
-    const salt = crypto.randomBytes(16).toString('hex'); setSetting('pw_salt', salt); setSetting('pw_hash', hash(pw, salt));
-    db.prepare('DELETE FROM sessions').run(); startSession(res); res.json({ ok: true });
+  app.post('/api/password', (req, res) => {
+    const u = userOf(req); if (!u) return res.status(401).json({ error: 'נדרשת כניסה' });
+    const pw = String(req.body.password || ''); if (pw.length < minLen) return res.status(400).json({ error: `סיסמה של ${minLen} תווים לפחות` });
+    const salt = crypto.randomBytes(16).toString('hex');
+    db.prepare('UPDATE users SET pw_salt = ?, pw_hash = ?, must_change = 0 WHERE id = ?').run(salt, hash(pw, salt), u.id);
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id); startSession(res, u.id); res.json({ ok: true });
   });
 
-  app.use('/api', (req, res, next) => { if (!isAuthed(req)) return res.status(401).json({ error: 'נדרשת כניסה' }); next(); });
+  app.use('/api', (req, res, next) => {
+    const u = userOf(req); if (!u) return res.status(401).json({ error: 'נדרשת כניסה' });
+    req.user = u; DB.who.run({ id: u.id, name: u.name }, next);
+  });
+  const adminOnly = (req) => { if (req.user.role !== 'admin') throw L.httpErr(403, 'רק מנהל יכול לעשות את זה'); };
 
   // עוטף לטיפול בשגיאות
   const h = (fn) => (req, res) => {
@@ -110,6 +121,29 @@ function createApp(db) {
     if (!db.prepare('SELECT 1 FROM companies WHERE id = ?').get(id)) throw L.httpErr(404, 'חברה לא נמצאה');
     return id;
   };
+
+  // ---------- משתמשים ----------
+  app.get('/api/users', h((req) => { adminOnly(req); return db.prepare('SELECT id, name, username, role, active, last_login, created_at FROM users ORDER BY id').all(); }));
+  app.post('/api/users', h((req) => {
+    adminOnly(req); const b = req.body; const pw = String(b.password || '');
+    if (!b.name || !b.username) throw L.httpErr(400, 'חסר שם או שם משתמש');
+    if (pw.length < minLen) throw L.httpErr(400, `סיסמה של ${minLen} תווים לפחות`);
+    const salt = crypto.randomBytes(16).toString('hex');
+    try { db.prepare(`INSERT INTO users(name, username, pw_salt, pw_hash, role, must_change) VALUES (?,?,?,?,?,1)`).run(b.name, String(b.username).trim().toLowerCase(), salt, hash(pw, salt), b.role === 'admin' ? 'admin' : 'user'); }
+    catch (e) { throw L.httpErr(400, 'שם המשתמש כבר קיים'); }
+    DB.audit(db, null, 'user.create', { username: b.username }); return { ok: true };
+  }));
+  app.put('/api/users/:id', h((req) => {
+    adminOnly(req); const u = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id); if (!u) throw L.httpErr(404, 'לא נמצא');
+    const b = req.body;
+    if (u.id === req.user.id && (b.active === false || b.role === 'user')) throw L.httpErr(400, 'אי אפשר להוריד הרשאות לעצמך');
+    if (b.password) { const salt = crypto.randomBytes(16).toString('hex'); if (String(b.password).length < minLen) throw L.httpErr(400, `סיסמה של ${minLen} תווים לפחות`); db.prepare('UPDATE users SET pw_salt = ?, pw_hash = ?, must_change = 1 WHERE id = ?').run(salt, hash(String(b.password), salt), u.id); db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id); }
+    db.prepare('UPDATE users SET name = ?, role = ?, active = ? WHERE id = ?').run(b.name || u.name, b.role || u.role, b.active === undefined ? u.active : (b.active ? 1 : 0), u.id);
+    if (b.active === false) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+    DB.audit(db, null, 'user.update', { username: u.username }); return { ok: true };
+  }));
+
+
 
   // ---------- חברות ולוח בקרה ----------
   app.get('/api/companies', h(() => db.prepare('SELECT * FROM companies ORDER BY active DESC, name').all()));
@@ -324,6 +358,8 @@ function createApp(db) {
 
   // ---------- מרכז דיווחים ----------
   app.get('/api/reports-center', h(() => RP.center(db)));
+  app.get('/api/c/:cid/form106/:year/:emp', (req, res) => { try { res.type('html').send(RP.form106(db, cid(req), req.params.year, req.params.emp)); } catch (e) { res.status(e.status || 500).send(e.message); } });
+  app.get('/api/c/:cid/report126/:year', (req, res) => { try { res.type('html').send(RP.report126(db, cid(req), req.params.year)); } catch (e) { res.status(e.status || 500).send(e.message); } });
   app.get('/api/c/:cid/pcn874/:ym', (req, res) => {
     try {
       const r = RP.pcn874(db, cid(req), req.params.ym);

@@ -320,6 +320,19 @@ CREATE TABLE IF NOT EXISTS wa_chats (
   last_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  username TEXT NOT NULL UNIQUE,
+  pw_salt TEXT NOT NULL,
+  pw_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'user', -- admin | user
+  active INTEGER NOT NULL DEFAULT 1,
+  must_change INTEGER NOT NULL DEFAULT 0,
+  last_login TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS connections (
   id INTEGER PRIMARY KEY,
   type TEXT NOT NULL,             -- imap | bank_folder
@@ -351,15 +364,28 @@ function open(file) {
   // הרחבות סכמה לגרסאות קודמות
   const cols = db.prepare('PRAGMA table_info(companies)').all().map(c => c.name);
   if (!cols.includes('start_date')) db.exec('ALTER TABLE companies ADD COLUMN start_date TEXT');
+  const scols = db.prepare('PRAGMA table_info(sessions)').all().map(c => c.name);
+  if (!scols.includes('user_id')) db.exec('ALTER TABLE sessions ADD COLUMN user_id INTEGER');
+  const acols = db.prepare('PRAGMA table_info(audit_log)').all().map(c => c.name);
+  if (!acols.includes('user_name')) db.exec('ALTER TABLE audit_log ADD COLUMN user_name TEXT');
+  // מעבר מסיסמה אחת למשתמשים: הסיסמה הקיימת הופכת למשתמש "admin"
+  const legacy = (k) => (db.prepare('SELECT value FROM settings WHERE key = ?').get(k) || {}).value;
+  if (!db.prepare('SELECT 1 FROM users LIMIT 1').get() && legacy('pw_hash')) {
+    db.prepare(`INSERT INTO users(name, username, pw_salt, pw_hash, role) VALUES ('מנהל', 'admin', ?, ?, 'admin')`).run(legacy('pw_salt'), legacy('pw_hash'));
+  }
   const bcols = db.prepare('PRAGMA table_info(bank_accounts)').all().map(c => c.name);
   if (!bcols.includes('provider')) db.exec('ALTER TABLE bank_accounts ADD COLUMN provider TEXT');
   require('./taxparams').seed(db);
   return db;
 }
 
+// מי עשה את הפעולה (נקבע לכל בקשה בשרת)
+const { AsyncLocalStorage } = require('node:async_hooks');
+const who = new AsyncLocalStorage();
 function audit(db, companyId, action, details) {
-  db.prepare('INSERT INTO audit_log(company_id, action, details) VALUES (?,?,?)')
-    .run(companyId || null, action, details ? JSON.stringify(details) : null);
+  const u = who.getStore();
+  db.prepare('INSERT INTO audit_log(company_id, action, details, user_name) VALUES (?,?,?,?)')
+    .run(companyId || null, action, details ? JSON.stringify(details) : null, u ? u.name : null);
 }
 
-module.exports = { open, audit };
+module.exports = { open, audit, who };

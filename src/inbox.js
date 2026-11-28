@@ -67,6 +67,9 @@ async function extract(db, FILES, AI, id) {
     // מספר החשבון שהוצע שייך לחברה שלפיה נבנתה הרשימה; אם החברה אחרת — לא משתמשים בו
     if (company && company !== cidForAccounts) delete ex.account_id;
     db.prepare('UPDATE inbox_items SET extracted = ?, extract_error = NULL, kind = COALESCE(kind, ?), company_id = ? WHERE id = ?').run(JSON.stringify(ex), kind, company, id);
+    // ממייל / ווטסאפ אישי: מה שאינו חשבונית, קבלה או הזמנה — מוסתר לבד (אפשר להחזיר בלשונית "הוסתר")
+    const onlyDocs = (db.prepare(`SELECT value FROM settings WHERE key = 'inbox_only_docs'`).get() || { value: '1' }).value !== '0';
+    if (onlyDocs && ['email', 'whatsapp'].includes(it.source) && kind === 'other') db.prepare(`UPDATE inbox_items SET status = 'ignored', note = COALESCE(note, 'הוסתר לבד: לא נראה כמו חשבונית') WHERE id = ?`).run(id);
     return ex;
   } catch (e) {
     db.prepare('UPDATE inbox_items SET extract_error = ? WHERE id = ?').run(e.message, id);

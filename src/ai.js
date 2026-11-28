@@ -13,7 +13,7 @@ async function extractInvoice(buffer, mimeType, accounts) {
   if (!isPdf && !/^image\/(png|jpe?g|webp|gif)$/i.test(mimeType)) throw L.httpErr(400, 'אפשר לקרוא רק PDF או תמונה');
   const accList = accounts.filter(a => ['cogs', 'expense', 'finance', 'other'].includes(a.type) || a.role === 'fixed_assets').map(a => `${a.id}=${a.code} ${a.name}`).join('\n');
   const prompt = `זו חשבונית מספק ישראלי. החזר JSON בלבד, בלי טקסט נוסף, בשדות:
-{"doc_type": "invoice לחשבונית מס / receipt לקבלה בלבד / work_order להזמנת עבודה או הצעת מחיר / other", "buyer_name": "שם הלקוח שהמסמך הוצא לו", "buyer_tax_id": "ח.פ של הלקוח אם מופיע", "supplier_name": "", "supplier_tax_id": "ח.פ/ע.מ של הספק, 9 ספרות", "invoice_number": "", "date": "YYYY-MM-DD", "total": מספר כולל מע"מ, "vat": סכום המע"מ, "allocation_number": "מספר הקצאה אם מופיע, אחרת ריק", "description": "תיאור קצר של מה נקנה", "account_id": המספר מהרשימה שמתאים ביותר לסוג ההוצאה, "vat_deductible_pct": 100 או 66.67 (רכב פרטי, טלפון נייד) או 0 (כיבוד, מתנות)}
+{"doc_type": "invoice לחשבונית מס / receipt לקבלה בלבד / work_order להזמנת עבודה או הצעת מחיר / other לכל דבר אחר (תמונה אישית, פרסומת, מסמך שאינו כספי)", "buyer_name": "שם הלקוח שהמסמך הוצא לו", "buyer_tax_id": "ח.פ של הלקוח אם מופיע", "supplier_name": "", "supplier_tax_id": "ח.פ/ע.מ של הספק, 9 ספרות", "invoice_number": "", "date": "YYYY-MM-DD", "total": מספר כולל מע"מ, "vat": סכום המע"מ, "allocation_number": "מספר הקצאה אם מופיע, אחרת ריק", "description": "תיאור קצר של מה נקנה", "account_id": המספר מהרשימה שמתאים ביותר לסוג ההוצאה, "vat_deductible_pct": 100 או 66.67 (רכב פרטי, טלפון נייד) או 0 (כיבוד, מתנות)}
 רשימת חשבונות ההוצאה:
 ${accList}`;
   const body = {

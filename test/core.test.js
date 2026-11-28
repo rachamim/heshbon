@@ -288,3 +288,24 @@ test('PCN874: מבנה רשומות, אורכים, סכומים וסימנים',
   assert.strictEqual(T[0].slice(41, 51), '0000010000');
   assert.strictEqual(lines[0].slice(119, 120), '+');
 });
+
+test('טופס 106 וריכוז 126 נבנים מתלושים שנרשמו', () => {
+  const RP = require('../src/reports');
+  const { db, cid } = setup();
+  const r = db.prepare(`INSERT INTO employees(company_id, name, id_number, base_salary, credit_points, pension_employee_pct, pension_employer_pct, severance_pct, active) VALUES (?,?,?,?,?,?,?,?,1)`).run(cid, 'עובד בדיקה', '123456782', 1200000, 2.25, 6, 6.5, 6);
+  for (const m of ['2026-01', '2026-02']) { P.prepareRun(db, cid, m); P.postRun(db, cid, m); }
+  const html = RP.form106(db, cid, 2026, Number(r.lastInsertRowid));
+  assert.ok(html.includes('עובד בדיקה') && html.includes('24,000.00'), 'ברוטו שנתי של שני חודשים');
+  assert.ok(RP.report126(db, cid, 2026).includes('עובד בדיקה'));
+});
+
+test('מעבר מסיסמה אחת למשתמש מנהל', () => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mig-')), 'h.db');
+  let db = DB.open(f);
+  db.prepare(`INSERT INTO settings(key, value) VALUES ('pw_salt','abc'),('pw_hash','def')`).run();
+  db.prepare('DELETE FROM users').run(); db.close();
+  db = DB.open(f);
+  const u = db.prepare('SELECT * FROM users').all();
+  assert.strictEqual(u.length, 1); assert.strictEqual(u[0].username, 'admin'); assert.strictEqual(u[0].pw_hash, 'def'); assert.strictEqual(u[0].role, 'admin');
+});

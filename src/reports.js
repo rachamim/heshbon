@@ -114,8 +114,9 @@ function center(db, { today = new Date().toISOString().slice(0, 10) } = {}) {
   for (const c of companies) {
     const emp = db.prepare('SELECT COUNT(*) n FROM employees WHERE company_id = ?').get(c.id).n;
     if (emp) {
-      annual.push({ company_id: c.id, company: c.name, title: `טופס 106 לכל עובד — שנת ${prev}`, due: `${y}-03-31`, how: 'מסך "שכר ועובדים" ← סיכום שנתי. מדפיסים ונותנים לכל עובד.' });
-      annual.push({ company_id: c.id, company: c.name, title: `דוח 126 שנתי (שכר) — שנת ${prev}`, due: `${y}-04-30`, how: 'מבוסס על הסיכום השנתי במסך השכר. משדרים באתר רשות המסים.', link: LINKS.report126 });
+      const emps = db.prepare('SELECT id, name FROM employees WHERE company_id = ?').all(c.id);
+      annual.push({ company_id: c.id, company: c.name, title: `טופס 106 לכל עובד — שנת ${prev}`, due: `${y}-03-31`, how: 'מדפיסים ונותנים לכל עובד.', files: emps.map(e => ({ label: e.name, url: `/api/c/${c.id}/form106/${prev}/${e.id}` })) });
+      annual.push({ company_id: c.id, company: c.name, title: `דוח 126 שנתי (שכר) — שנת ${prev}`, due: `${y}-04-30`, how: 'הריכוז מוכן — משדרים באתר רשות המסים.', link: LINKS.report126, files: [{ label: 'ריכוז 126', url: `/api/c/${c.id}/report126/${prev}` }] });
     }
     annual.push({ company_id: c.id, company: c.name, title: `דוח 856 (ניכוי במקור מספקים) — שנת ${prev}`, due: `${y}-04-30`, how: 'רק אם נוכה מס במקור בתשלומים לספקים.', link: LINKS.report126 });
     annual.push({ company_id: c.id, company: c.name, title: `דוח שנתי 1214 ומאזן — שנת ${prev}`, due: null, how: 'מוגש וחתום ע"י רואה החשבון. מסך "דוחות" ← "ייצוא לרו"ח" מכין לו את כל החומר.', link: LINKS.annual });
@@ -125,3 +126,40 @@ function center(db, { today = new Date().toISOString().slice(0, 10) } = {}) {
 }
 
 module.exports = { pcn874, center, LINKS };
+
+// ---------- טופס 106 לעובד ודוח 126 שנתי (ריכוז) — דפים להדפסה ----------
+const fmt = (ag) => (Math.round(ag || 0) / 100).toLocaleString('he-IL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const page = (title, body) => `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><title>${esc(title)}</title>
+<style>body{font-family:Arial,sans-serif;margin:30px;color:#111}h1{font-size:20px}table{border-collapse:collapse;width:100%;margin:10px 0}td,th{border:1px solid #999;padding:6px 8px;text-align:right}th{background:#eee}.n{text-align:left;direction:ltr}.muted{color:#666;font-size:12px}@media print{.np{display:none}}</style></head>
+<body><button class="np" onclick="print()">🖨 הדפס / שמור PDF</button>${body}</body></html>`;
+
+function form106(db, companyId, year, employeeId) {
+  const c = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId);
+  const e = P.annualSummary(db, companyId, year).find(x => x.employee_id === Number(employeeId));
+  if (!e) throw L.httpErr(404, 'אין לעובד משכורות רשומות בשנה הזו');
+  const t = e.totals;
+  const rows = [['חודשי עבודה', e.months, true], ['הכנסה ממשכורת (ברוטו)', t.gross], ['הכנסה חייבת', t.taxable], ['מס הכנסה שנוכה', t.incomeTax],
+    ['ביטוח לאומי עובד', t.niEmployee], ['דמי ביטוח בריאות', t.healthEmployee], ['הפרשות עובד לקופת גמל / פנסיה', t.pensionEmployee],
+    ['הפרשות מעסיק לקופת גמל / פנסיה', t.pensionEmployer], ['הפרשות מעסיק לפיצויים', t.severance], ['קרן השתלמות — עובד', t.studyEmployee], ['קרן השתלמות — מעסיק', t.studyEmployer], ['נטו ששולם', t.net]];
+  return page(`טופס 106 ${year} — ${e.name}`, `<h1>טופס 106 — ריכוז שנתי לעובד, שנת ${year}</h1>
+    <table><tr><th>מעסיק</th><td>${esc(c.name)}</td><th>תיק ניכויים</th><td>${esc(c.deductions_file || '')}</td></tr>
+    <tr><th>עובד</th><td>${esc(e.name)}</td><th>תעודת זהות</th><td>${esc(e.id_number || '')}</td></tr></table>
+    <table><tr><th>פריט</th><th>סכום (₪)</th></tr>${rows.map(([l, v, raw]) => `<tr><td>${l}</td><td class="n">${raw ? v : fmt(v)}</td></tr>`).join('')}</table>
+    <p class="muted">הופק מתוכנת "חשבון" על סמך תלושי השכר שנרשמו. יש לבדוק מול תלושי השכר לפני מסירה לעובד.</p>`);
+}
+
+function report126(db, companyId, year) {
+  const c = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId);
+  const list = P.annualSummary(db, companyId, year);
+  const sum = (k) => list.reduce((s, e) => s + (e.totals[k] || 0), 0);
+  return page(`ריכוז 126 ${year} — ${c.name}`, `<h1>ריכוז שנתי לדוח 126 — ${esc(c.name)}, שנת ${year}</h1>
+    <p>תיק ניכויים: ${esc(c.deductions_file || '—')} · מספר עובדים: ${list.length}</p>
+    <table><tr><th>עובד</th><th>ת.ז</th><th>חודשים</th><th>ברוטו</th><th>הכנסה חייבת</th><th>מס שנוכה</th><th>ב"ל ובריאות עובד</th><th>ב"ל מעסיק</th><th>פנסיה מעסיק</th><th>פיצויים</th></tr>
+    ${list.map(e => `<tr><td>${esc(e.name)}</td><td>${esc(e.id_number || '')}</td><td>${e.months}</td><td class="n">${fmt(e.totals.gross)}</td><td class="n">${fmt(e.totals.taxable)}</td><td class="n">${fmt(e.totals.incomeTax)}</td><td class="n">${fmt((e.totals.niEmployee || 0) + (e.totals.healthEmployee || 0))}</td><td class="n">${fmt(e.totals.niEmployer)}</td><td class="n">${fmt(e.totals.pensionEmployer)}</td><td class="n">${fmt(e.totals.severance)}</td></tr>`).join('')}
+    <tr><th>סה"כ</th><th></th><th></th><th class="n">${fmt(sum('gross'))}</th><th class="n">${fmt(sum('taxable'))}</th><th class="n">${fmt(sum('incomeTax'))}</th><th class="n">${fmt(sum('niEmployee') + sum('healthEmployee'))}</th><th class="n">${fmt(sum('niEmployer'))}</th><th class="n">${fmt(sum('pensionEmployer'))}</th><th class="n">${fmt(sum('severance'))}</th></tr></table>
+    <p class="muted">אלה הנתונים לדוח 126. השידור עצמו נעשה באתר רשות המסים (שירות "שידור דוחות 126 ו-856"). את מבנה הקובץ הממוחשב אוסיף אחרי בדיקה מול המפרט הרשמי.</p>`);
+}
+
+module.exports.form106 = form106;
+module.exports.report126 = report126;
