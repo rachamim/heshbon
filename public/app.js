@@ -928,6 +928,8 @@ async function pageConnections(el) {
         <div class="row" style="margin-top:8px"><button class="small primary" data-sync="${c.id}">בדוק עכשיו</button><button class="small" data-edit="${c.id}">ערוך</button><button class="small" data-del="${c.id}">מחק</button></div></div>`).join('') || '<div class="muted">אין עדיין תיבת מייל מחוברת.</div>'}
       <button class="primary" id="addmail" style="margin-top:10px">+ חבר תיבת מייל</button></div>
 
+    <div class="card" id="wacard"><h2>💬 ווטסאפ — קליטת חשבוניות</h2><div class="muted">טוען…</div></div>
+
     <div class="card"><h2>✨ קריאה אוטומטית של חשבוניות</h2>
       <p class="muted small">כשמופעל, התוכנה קוראת כל מסמך שנכנס וממלאת לבד: ספק, סכום, מע"מ, תאריך, סוג הוצאה ולאיזו חברה הוא שייך. נדרש מפתח של Claude (עלות של אגורות לחשבונית).</p>
       <div class="${ai.enabled ? 'ok' : 'muted'}">${ai.enabled ? '● מופעל' : 'לא מופעל'}</div>
@@ -951,6 +953,7 @@ async function pageConnections(el) {
       <div class="row"><a class="btn" href="#/settings?t=import">ייבוא</a><a class="btn" href="#/reports">ייצוא לרו"ח</a></div></div>
   </div>`;
   $('#addmail', el).onclick = () => mailModal();
+  waCard($('#wacard', el));
   if ($('#fopen', el)) $('#fopen', el).onclick = () => post('/api/folders/open').catch(fail);
   if ($('#fscan', el)) $('#fscan', el).onclick = async () => { try { const r = await post('/api/folders/scan'); toast(`נקלטו ${r.documents} מסמכים ו-${r.txns} תנועות בנק${r.errors.length ? ' · ' + r.errors.length + ' שגיאות' : ''}`, !!r.errors.length); render(); } catch (ex) { fail(ex); } };
   $$('[data-edit]', el).forEach(b => b.onclick = () => mailModal(mails.find(c => c.id == b.dataset.edit)));
@@ -1248,4 +1251,33 @@ async function pageReportsCenter(el) {
     const [cid, kind, period] = b.dataset.st.split('|');
     try { await post(`/api/c/${cid}/filings/status`, { kind, period, status: 'filed' }); toast('סומן כהוגש'); render(); } catch (ex) { fail(ex); }
   });
+}
+
+
+// ---------- כרטיס ווטסאפ ----------
+async function waCard(box) {
+  if (!box || !document.body.contains(box)) return;
+  const w = await api('/api/whatsapp');
+  const S = { off: 'לא מחובר', connecting: 'מתחבר…', qr: 'ממתין לסריקה', connected: '● מחובר', reconnecting: 'מתחבר מחדש…', error: 'שגיאה' };
+  const sel = new Set(w.settings.chats);
+  box.innerHTML = `<h2>💬 ווטסאפ — קליטת חשבוניות</h2>
+    <p class="muted small">מחברים את הווטסאפ שלך פעם אחת (כמו ווטסאפ ווב). חשבוניות שמגיעות מהצ'אטים שתבחר — תמונות ו-PDF — נכנסות לבד ל"תיבת קליטה" ומסווגות. התוכנה רק קוראת: לא שולחת, לא מסמנת "נקרא".</p>
+    <div class="${w.state === 'connected' ? 'ok' : 'muted'}">${S[w.state] || w.state}${w.me ? ' · ' + e(w.me) : ''}${w.error ? ' · ' + e(w.error) : ''}</div>
+    ${w.state === 'qr' && w.qr ? `<div style="text-align:center;margin:10px 0"><img src="${w.qr}" style="width:240px;height:240px;border:8px solid #fff;box-shadow:0 0 0 1px #ddd"><div class="small">בטלפון: ווטסאפ ← ⋮ / הגדרות ← <b>מכשירים מקושרים</b> ← <b>קישור מכשיר</b> ← סורקים את הקוד</div></div>` : ''}
+    <div class="row" style="margin-top:8px">${['off', 'error'].includes(w.state) ? '<button class="primary small" id="wacon">חבר ווטסאפ</button>' : '<button class="small" id="waoff">הפסק</button><button class="small danger" id="walogout">נתק לגמרי</button>'}</div>
+    ${w.state === 'connected' || w.chats.length ? `<details style="margin-top:10px" ${w.chats.length ? 'open' : ''}><summary>מאיפה לאסוף</summary>
+      <label class="chk"><input type="checkbox" id="wapdf" ${w.settings.pdfFromAll ? 'checked' : ''}> קובצי PDF מכל הצ'אטים</label>
+      <label class="chk"><input type="checkbox" id="waall" ${w.settings.mode === 'all' ? 'checked' : ''}> גם כל התמונות מכל הצ'אטים (לא מומלץ — ייכנסו גם תמונות פרטיות)</label>
+      <div class="small muted" style="margin:6px 0">תמונות רק מהצ'אטים המסומנים. צ'אט מופיע כאן אחרי שנשלח ממנו קובץ:</div>
+      ${w.chats.map(c => `<label class="chk"><input type="checkbox" data-jid="${e(c.jid)}" ${sel.has(c.jid) ? 'checked' : ''}> ${e(c.name || c.jid.split('@')[0])}${c.jid.endsWith('@g.us') ? ' (קבוצה)' : ''} <span class="muted small">· ${c.media_count} קבצים</span></label>`).join('') || '<div class="muted small">עוד לא התקבלו קבצים.</div>'}
+      <button class="small primary" id="wasave" style="margin-top:6px">שמור</button></details>` : ''}`;
+  const re = () => waCard(box);
+  if ($('#wacon', box)) $('#wacon', box).onclick = async () => { try { await post('/api/whatsapp/connect'); setTimeout(re, 1500); } catch (ex) { fail(ex); } };
+  if ($('#waoff', box)) $('#waoff', box).onclick = async () => { await post('/api/whatsapp/disconnect', {}); re(); };
+  if ($('#walogout', box)) $('#walogout', box).onclick = async () => { if (!confirmInline($('#walogout', box))) return; await post('/api/whatsapp/disconnect', { logout: true }); re(); };
+  if ($('#wasave', box)) $('#wasave', box).onclick = async () => {
+    const chats = $$('[data-jid]', box).filter(x => x.checked).map(x => x.dataset.jid);
+    await put('/api/whatsapp/settings', { chats, pdfFromAll: $('#wapdf', box).checked, mode: $('#waall', box).checked ? 'all' : 'selected' }); toast('נשמר');
+  };
+  if (['qr', 'connecting', 'reconnecting'].includes(w.state)) setTimeout(re, 2500);
 }

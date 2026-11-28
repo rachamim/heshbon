@@ -21,6 +21,7 @@ const FOLD = require('./src/folders');
 const CF = require('./src/cashflow');
 const SH = require('./src/sheets');
 const RP = require('./src/reports');
+const WA = require('./src/whatsapp');
 
 function createApp(db) {
   const app = express();
@@ -332,6 +333,15 @@ function createApp(db) {
     } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
   });
 
+  // ---------- ווטסאפ ----------
+  const WA_DIR = path.join(path.dirname(process.env.DB_FILE || path.join(__dirname, 'data', 'heshbon.db')), 'whatsapp-auth');
+  const waCtx = () => ({ db, FILES, AI, dir: WA_DIR });
+  app.get('/api/whatsapp', h(() => ({ ...WA.status(), settings: WA.settings(db), chats: WA.seen(db) })));
+  app.post('/api/whatsapp/connect', h(async () => { WA.saveSettings(db, { ...WA.settings(db), enabled: true }); return WA.start(waCtx()); }));
+  app.post('/api/whatsapp/disconnect', h(async (req) => { await WA.stop(db, { logout: !!req.body.logout }); return { ok: true }; }));
+  app.put('/api/whatsapp/settings', h((req) => { const cur = WA.settings(db); WA.saveSettings(db, { ...cur, mode: req.body.mode || cur.mode, chats: Array.isArray(req.body.chats) ? req.body.chats : cur.chats, pdfFromAll: req.body.pdfFromAll !== undefined ? !!req.body.pdfFromAll : cur.pdfFromAll }); return { ok: true }; }));
+  app.startWhatsApp = () => WA.resume(waCtx());
+
   // ---------- חיבורים ----------
   const pubConn = (c) => { const cfg = JSON.parse(c.config || '{}'); if (cfg.pass) cfg.pass = '••••••••'; return { ...c, config: cfg, state: undefined }; };
   app.get('/api/connections', h(() => ({
@@ -554,7 +564,7 @@ if (require.main === module) {
   const db = DB.open();
   autoBackup(db); setInterval(() => autoBackup(db), 24 * 3600 * 1000);
   const port = Number(process.env.PORT || 3000);
-  const appInst = createApp(db); appInst.startScheduler();
+  const appInst = createApp(db); appInst.startScheduler(); appInst.startWhatsApp();
   appInst.listen(port, process.env.HOST || '0.0.0.0', () => console.log(`הנהלת חשבונות פועלת: http://localhost:${port}`));
 }
 

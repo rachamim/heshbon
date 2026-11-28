@@ -313,6 +313,13 @@ CREATE TABLE IF NOT EXISTS sheets (
 );
 CREATE INDEX IF NOT EXISTS ix_sheets_sha ON sheets(file_sha1);
 
+CREATE TABLE IF NOT EXISTS wa_chats (
+  jid TEXT PRIMARY KEY,
+  name TEXT,
+  media_count INTEGER NOT NULL DEFAULT 0,
+  last_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS connections (
   id INTEGER PRIMARY KEY,
   type TEXT NOT NULL,             -- imap | bank_folder
