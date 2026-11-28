@@ -234,13 +234,21 @@ function createApp(db) {
   // ---------- אנשי קשר ----------
   app.get('/api/c/:cid/contacts', h((req) => db.prepare('SELECT * FROM contacts WHERE company_id = ? ORDER BY name').all(cid(req))));
   app.post('/api/c/:cid/contacts', h((req) => {
-    const b = req.body; const r = db.prepare('INSERT INTO contacts(company_id, kind, name, tax_id, email, phone, address, default_account_id) VALUES (?,?,?,?,?,?,?,?)')
-      .run(cid(req), b.kind || 'customer', b.name, b.tax_id || null, b.email || null, b.phone || null, b.address || null, b.default_account_id || null);
+    const b = req.body; if (!b.name) throw L.httpErr(400, 'חסר שם');
+    const ex = b.tax_id ? db.prepare('SELECT id FROM contacts WHERE company_id = ? AND tax_id = ?').get(cid(req), b.tax_id) : null;
+    if (ex) throw L.httpErr(400, 'כבר קיים כרטיס עם הח.פ הזה');
+    const r = db.prepare('INSERT INTO contacts(company_id, kind, name, tax_id, email, phone, address, default_account_id, payment_terms, contact_person, notes, source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(cid(req), b.kind || 'customer', b.name, b.tax_id || null, b.email || null, b.phone || null, b.address || null, b.default_account_id || null, b.payment_terms || null, b.contact_person || null, b.notes || null, b.source || null);
     return { id: Number(r.lastInsertRowid) };
   }));
+  app.delete('/api/c/:cid/contacts/:id', h((req) => {
+    const used = db.prepare('SELECT COUNT(*) n FROM documents WHERE contact_id = ? AND company_id = ?').get(req.params.id, cid(req)).n;
+    if (used) throw L.httpErr(400, `יש ${used} מסמכים על הכרטיס הזה — אי אפשר למחוק`);
+    db.prepare('DELETE FROM contacts WHERE id = ? AND company_id = ?').run(req.params.id, cid(req)); return { ok: true };
+  }));
   app.put('/api/c/:cid/contacts/:id', h((req) => {
-    const b = req.body; db.prepare('UPDATE contacts SET kind=?, name=?, tax_id=?, email=?, phone=?, address=?, default_account_id=? WHERE id=? AND company_id=?')
-      .run(b.kind, b.name, b.tax_id || null, b.email || null, b.phone || null, b.address || null, b.default_account_id || null, req.params.id, cid(req));
+    const b = req.body; db.prepare('UPDATE contacts SET kind=?, name=?, tax_id=?, email=?, phone=?, address=?, default_account_id=?, payment_terms=?, contact_person=?, notes=? WHERE id=? AND company_id=?')
+      .run(b.kind, b.name, b.tax_id || null, b.email || null, b.phone || null, b.address || null, b.default_account_id || null, b.payment_terms || null, b.contact_person || null, b.notes || null, req.params.id, cid(req));
     return { ok: true };
   }));
 

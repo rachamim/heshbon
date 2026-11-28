@@ -438,6 +438,8 @@ function open(file) {
   addE('agreement_summary', 'TEXT');
   const bcols = db.prepare('PRAGMA table_info(bank_accounts)').all().map(c => c.name);
   if (!bcols.includes('provider')) db.exec('ALTER TABLE bank_accounts ADD COLUMN provider TEXT');
+  const ccols = db.prepare('PRAGMA table_info(contacts)').all().map(c => c.name);
+  for (const [c, d] of [['payment_terms', 'TEXT'], ['contact_person', 'TEXT'], ['notes', 'TEXT'], ['source', 'TEXT']]) if (!ccols.includes(c)) db.exec(`ALTER TABLE contacts ADD COLUMN ${c} ${d}`);
   const accCols = db.prepare('PRAGMA table_info(accounts)').all().map(c => c.name);
   if (!accCols.includes('party_id')) db.exec('ALTER TABLE accounts ADD COLUMN party_id INTEGER');
   const docCols = db.prepare('PRAGMA table_info(documents)').all().map(c => c.name);

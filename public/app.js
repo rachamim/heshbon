@@ -86,6 +86,7 @@ const ROUTES = {
   'sheets': ['טבלאות אקסל', pageSheets, '📑'],
   'sales': ['הכנסות וחשבוניות', (el) => pageDocs(el, 'sale'), '🧾'],
   'expenses': ['הוצאות', (el) => pageDocs(el, 'purchase'), '🛒'],
+  'contacts': ['לקוחות וספקים', pageContacts, '📇'],
   'bank': ['בנק ואשראי', pageBank, '🏦'],
   'cashflow': ["תזרים וצ'קים", pageCashflow, '💧'],
   'authorities': ['דיווחים לרשויות', pageReportsCenter, '🏛'],
@@ -435,10 +436,10 @@ async function viewDoc(id) {
       <div class="stat">לפני מע"מ<b>${money(d.net)}</b></div><div class="stat">מע"מ (${d.vat_deductible_pct}% מקוזז)<b>${money(d.vat)}</b></div><div class="stat">סה"כ<b>${money(d.total)}</b></div></div>
       <p>${e(d.description || '')}</p>${d.file_name ? `<p><a href="${C(`/documents/${d.id}/file`)}" target="_blank">📎 פתח את קובץ החשבונית</a></p>` : ''}`;
   modal(d.kind_label, body + `<div class="actions no-print">${sale ? '<button class="primary" onclick="window.print()">🖨 הדפסה / PDF</button>' : ''}
-    ${d.kind.startsWith('sale_invoice') ? '<button id="alloc">עדכן מספר הקצאה</button>' : ''}
+    ${d.kind.startsWith('sale_invoice') ? `<button id="alloc" class="${!d.allocation_number && d.net > 500000 ? 'primary' : ''}">🧾 ${d.allocation_number ? 'מספר הקצאה' : 'בקשת מספר הקצאה'}</button>` : ''}
     ${!sale ? '<button class="danger" id="delete">מחק</button>' : ''}<button data-close>סגור</button></div>`, {
     wide: true, onOpen: (m, close) => {
-      if ($('#alloc', m)) $('#alloc', m).onclick = async () => { const n = prompt('מספר הקצאה:', d.allocation_number || ''); if (n === null) return; await put(C(`/documents/${id}/allocation`), { allocation_number: n }); close(); viewDoc(id); };
+      if ($('#alloc', m)) $('#alloc', m).onclick = () => { close(); allocationModal(d); };
       if ($('#delete', m)) $('#delete', m).onclick = async () => { if (!confirm('למחוק את החשבונית ואת הרישום שלה?')) return; try { await del(C(`/documents/${id}`)); close(); render(); } catch (ex) { fail(ex); } };
     }
   });
@@ -1606,4 +1607,81 @@ async function pageHelp(el) {
     ${secs.map((s, i) => `<div class="card helpsec" id="help-${e(s.key)}"><h2>${i + 1}. ${e(s.title)}</h2><div class="helptext">${helpBody(s)}</div>
       ${ROUTES[s.route.split('?')[0]] ? `<a class="btn small" href="#/${e(s.route)}">עבור למסך "${e(ROUTES[s.route.split('?')[0]][0])}" ←</a>` : ''}</div>`).join('')}`;
   $$('.helptoc a', el).forEach(a => a.onclick = (ev) => { ev.preventDefault(); $(a.getAttribute('href'), el).scrollIntoView({ behavior: 'smooth' }); });
+}
+
+
+// ---------- בקשת מספר הקצאה (חשבוניות ישראל) ----------
+const ITA_ALLOC_URL = 'https://www.gov.il/he/service/request-assignment-number-for-tax-invoice';
+function allocationModal(d) {
+  const co = d.company || company();
+  const f = [['ח.פ / ע.מ של המוכר (אנחנו)', co.vat_id || ''], ['ח.פ / ע.מ של הלקוח', d.contact_tax_id || ''], ['מספר חשבונית', d.number || ''],
+    ['תאריך החשבונית', fmtDate(d.date)], ['סכום לפני מע"מ', (d.net / 100).toFixed(2)], ['מע"מ', (d.vat / 100).toFixed(2)], ['סה"כ כולל מע"מ', (d.total / 100).toFixed(2)]];
+  const missing = !co.vat_id ? 'חסר ח.פ של החברה (הגדרות ← פרטי החברה).' : !d.contact_tax_id ? 'חסר ח.פ של הלקוח. בלי ח.פ של הלקוח רשות המסים לא תנפיק מספר הקצאה.' : '';
+  modal(`🧾 מספר הקצאה · ${e(d.kind_label)} ${e(d.number)}`, `
+    ${d.net <= 500000 ? '<div class="alert info small">החשבונית עד 5,000 ₪ לפני מע"מ — לא חייבת מספר הקצאה. אפשר לבקש בכל זאת.</div>' : ''}
+    ${missing ? `<div class="alert bad small">${missing}</div>` : ''}
+    <ol class="small">
+      <li>לחץ "פתח את שירות רשות המסים", והיכנס לאזור האישי של החברה (או של מי שקיבל ממנה הרשאה).</li>
+      <li>העתק לשם את הפרטים למטה — כל שדה עם כפתור "העתק".</li>
+      <li>את המספר שהתקבל (9 ספרות) הדבק כאן ולחץ "שמור". המספר יודפס על החשבונית וייכנס לדוח PCN874.</li>
+    </ol>
+    <table class="tbl">${f.map(([k, v], i) => `<tr><td>${k}</td><td><b dir="ltr">${e(v) || '—'}</b></td><td>${v ? `<button class="small" data-cp="${i}">העתק</button>` : ''}</td></tr>`).join('')}</table>
+    <div class="row" style="margin-top:12px"><a class="btn primary" href="${ITA_ALLOC_URL}" target="_blank" rel="noopener">פתח את שירות רשות המסים ↗</a></div>
+    <div class="form" style="margin-top:14px"><label class="f">מספר ההקצאה שהתקבל<input id="alnum" inputmode="numeric" dir="ltr" value="${e(d.allocation_number || '')}" placeholder="9 ספרות"></label></div>
+    <div class="actions"><button class="primary" id="alsave">שמור</button><button data-close>סגור</button></div>`, {
+    onOpen: (m, close) => {
+      $$('[data-cp]', m).forEach(b => b.onclick = async () => { try { await navigator.clipboard.writeText(f[Number(b.dataset.cp)][1]); b.textContent = '✓ הועתק'; } catch { prompt('העתק:', f[Number(b.dataset.cp)][1]); } });
+      $('#alsave', m).onclick = async () => {
+        const n = $('#alnum', m).value.replace(/\D/g, '');
+        if (n && n.length !== 9) return toast('מספר הקצאה הוא 9 ספרות');
+        await put(C(`/documents/${d.id}/allocation`), { allocation_number: n || null }); toast('נשמר'); close(); viewDoc(d.id);
+      };
+    }
+  });
+}
+
+// ---------- לקוחות וספקים ----------
+const TERMS = ['מיידי', 'שוטף', 'שוטף+30', 'שוטף+45', 'שוטף+60', 'שוטף+90', '30 יום', '60 יום', 'מזומן / העברה מראש'];
+async function pageContacts(el) {
+  const kind = qp('k') || 'customer', q = (qp('q') || '').trim();
+  const all = await api(C('/contacts'));
+  const list = all.filter(c => (kind === 'all' || c.kind === kind || c.kind === 'both') && (!q || [c.name, c.tax_id, c.contact_person, c.email, c.phone].join(' ').includes(q)));
+  const noTerms = all.filter(c => !c.payment_terms).length;
+  el.innerHTML = `<div class="row between"><h1>לקוחות וספקים · ${e(company().name)}</h1><div class="row"><button class="primary" id="addc">+ לקוח / ספק</button></div></div>
+    ${noTerms ? `<div class="alert warn small">ל-${noTerms} כרטיסים עוד לא נרשמו תנאי תשלום.</div>` : ''}
+    <div class="tabs">${[['customer', 'לקוחות'], ['supplier', 'ספקים'], ['all', 'הכול']].map(([k, l]) => `<a class="${kind === k ? 'active' : ''}" href="#/contacts?k=${k}">${l} (${all.filter(c => k === 'all' || c.kind === k || c.kind === 'both').length})</a>`).join('')}</div>
+    <div class="row" style="margin:10px 0"><input id="cq" value="${e(q)}" placeholder="חיפוש: שם, ח.פ, איש קשר"><button class="small" id="cqs">חפש</button></div>
+    <div class="card">${list.length ? `<div class="table-wrap"><table class="tbl"><tr><th>שם</th><th>ח.פ</th><th>תנאי תשלום</th><th>איש קשר</th><th>טלפון</th><th>מייל</th><th>כתובת</th></tr>
+      ${list.map(c => `<tr class="click" data-c="${c.id}"><td><b>${e(c.name)}</b>${c.kind === 'both' ? ' <span class="pill">לקוח וספק</span>' : ''}</td><td>${e(c.tax_id || '')}</td>
+        <td>${c.payment_terms ? e(c.payment_terms) : '<span class="pill warn">חסר</span>'}</td><td>${e(c.contact_person || '')}</td><td dir="ltr">${e(c.phone || '')}</td><td dir="ltr">${e(c.email || '')}</td><td class="small">${e(c.address || '')}</td></tr>`).join('')}</table></div>`
+      : '<div class="empty">אין כרטיסים.</div>'}</div>`;
+  const go = () => { location.hash = `#/contacts?k=${kind}&q=${encodeURIComponent($('#cq').value)}`; };
+  $('#cqs').onclick = go; $('#cq').onkeydown = (ev) => { if (ev.key === 'Enter') go(); };
+  $('#addc').onclick = () => contactModal({ kind: kind === 'all' ? 'customer' : kind });
+  $$('tr[data-c]', el).forEach(tr => tr.onclick = () => contactModal(all.find(c => c.id === Number(tr.dataset.c))));
+}
+function contactModal(c) {
+  const isNew = !c.id, custom = c.payment_terms && !TERMS.includes(c.payment_terms);
+  modal(isNew ? 'לקוח / ספק חדש' : e(c.name), `<form id="cf" class="form c3">
+    <label class="f">סוג<select name="kind">${[['customer', 'לקוח'], ['supplier', 'ספק'], ['both', 'לקוח וספק']].map(([k, l]) => `<option value="${k}" ${c.kind === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label class="f">שם<input name="name" required value="${e(c.name || '')}"></label>
+    <label class="f">ח.פ / ע.מ<input name="tax_id" inputmode="numeric" dir="ltr" value="${e(c.tax_id || '')}"></label>
+    <label class="f">תנאי תשלום<select name="terms_sel"><option value="">— לבחור —</option>${TERMS.map(t => `<option ${c.payment_terms === t ? 'selected' : ''}>${t}</option>`).join('')}<option value="__other" ${custom ? 'selected' : ''}>אחר…</option></select></label>
+    <label class="f" id="tother" ${custom ? '' : 'hidden'}>תנאי תשלום (אחר)<input name="terms_other" value="${custom ? e(c.payment_terms) : ''}"></label>
+    <label class="f">איש קשר<input name="contact_person" value="${e(c.contact_person || '')}"></label>
+    <label class="f">טלפון<input name="phone" dir="ltr" value="${e(c.phone || '')}"></label>
+    <label class="f">מייל<input name="email" type="email" dir="ltr" value="${e(c.email || '')}"></label>
+    <label class="f full">כתובת<input name="address" value="${e(c.address || '')}"></label>
+    <label class="f full">הערות<input name="notes" value="${e(c.notes || '')}"></label></form>
+    <div class="actions"><button class="primary" id="csave">שמור</button>${isNew ? '' : '<button class="danger" id="cdel">מחק</button>'}<button data-close>ביטול</button></div>`, {
+    wide: true, onOpen: (m, close) => {
+      const sel = $('[name=terms_sel]', m); sel.onchange = () => { $('#tother', m).hidden = sel.value !== '__other'; };
+      $('#csave', m).onclick = async () => {
+        const f = $('#cf', m); if (!f.reportValidity()) return; const v = formData(f);
+        v.payment_terms = v.terms_sel === '__other' ? v.terms_other : v.terms_sel; delete v.terms_sel; delete v.terms_other;
+        try { if (isNew) await post(C('/contacts'), v); else await put(C(`/contacts/${c.id}`), v); toast('נשמר'); close(); render(); } catch (ex) { fail(ex); }
+      };
+      if ($('#cdel', m)) $('#cdel', m).onclick = async () => { if (!confirm(`למחוק את ${c.name}?`)) return; try { await del(C(`/contacts/${c.id}`)); close(); render(); } catch (ex) { fail(ex); } };
+    }
+  });
 }
