@@ -1,0 +1,802 @@
+// ממשק התוכנה. JavaScript פשוט, בלי בנייה — קל לשנות.
+'use strict';
+
+// ---------- עזרים ----------
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const e = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const money = (ag, opts = {}) => {
+  if (ag == null) return '—';
+  const v = Math.round(ag) / 100 || 0;
+  const s = v.toLocaleString('he-IL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return opts.plain ? s : `<span class="num ${v < 0 ? 'neg' : ''}">${s} ₪</span>`;
+};
+const today = () => new Date().toISOString().slice(0, 10);
+const thisMonth = () => today().slice(0, 7);
+const prevMonth = (ym) => { let [y, m] = ym.split('-').map(Number); m--; if (!m) { m = 12; y--; } return `${y}-${String(m).padStart(2, '0')}`; };
+const fmtDate = (d) => d ? d.split('-').reverse().join('/') : '';
+const pct = (v) => `${Number(v || 0).toLocaleString('he-IL')}%`;
+
+async function api(url, opts = {}) {
+  const o = { method: opts.method || 'GET', headers: {} };
+  if (opts.body instanceof FormData) o.body = opts.body;
+  else if (opts.body !== undefined) { o.body = JSON.stringify(opts.body); o.headers['Content-Type'] = 'application/json'; }
+  const r = await fetch(url, o);
+  let data = null; try { data = await r.json(); } catch { }
+  if (r.status === 401 && !url.includes('/login')) { state.authed = false; render(); throw new Error('נדרשת כניסה'); }
+  if (!r.ok) { const err = new Error((data && data.error) || `שגיאה ${r.status}`); err.data = data; throw err; }
+  return data;
+}
+const post = (url, body) => api(url, { method: 'POST', body });
+const put = (url, body) => api(url, { method: 'PUT', body });
+const del = (url) => api(url, { method: 'DELETE' });
+
+function toast(msg, err = false) {
+  const d = document.createElement('div'); d.textContent = msg; if (err) d.className = 'err';
+  $('#toast').appendChild(d); setTimeout(() => d.remove(), err ? 7000 : 3500);
+}
+const fail = (ex) => toast(ex.message || String(ex), true);
+
+function modal(title, body, { wide = false, onOpen } = {}) {
+  const root = $('#modal-root');
+  root.innerHTML = `<div class="modal-bg"><div class="modal ${wide ? 'wide' : ''}"><h2><span>${title}</span><button class="x no-print" data-close>×</button></h2><div class="mbody">${body}</div></div></div>`;
+  const close = () => { root.innerHTML = ''; };
+  $$('[data-close]', root).forEach(b => b.onclick = close);
+  $('.modal-bg', root).addEventListener('mousedown', (ev) => { if (ev.target.classList.contains('modal-bg')) close(); });
+  if (onOpen) onOpen($('.modal', root), close);
+  return close;
+}
+const formData = (form) => Object.fromEntries(new FormData(form).entries());
+
+// ---------- מצב ----------
+const state = { authed: false, needsSetup: false, companies: [], cid: Number(localStorage.getItem('cid')) || null, accounts: [], route: '' };
+const company = () => state.companies.find(c => c.id === state.cid);
+const C = (path) => `/api/c/${state.cid}${path}`;
+
+async function loadCompanies() {
+  state.companies = await api('/api/companies');
+  if (!state.companies.find(c => c.id === state.cid)) state.cid = state.companies[0] ? state.companies[0].id : null;
+  if (state.cid) localStorage.setItem('cid', state.cid);
+}
+async function loadAccounts() { state.accounts = state.cid ? await api(C('/accounts')) : []; }
+const accountOptions = (selected, filter = () => true) => {
+  const groups = {};
+  for (const a of state.accounts.filter(a => a.active && filter(a))) (groups[a.group_name || a.type] = groups[a.group_name || a.type] || []).push(a);
+  return '<option value="">— בחר חשבון —</option>' + Object.entries(groups).map(([g, list]) =>
+    `<optgroup label="${e(g)}">${list.map(a => `<option value="${a.id}" ${a.id == selected ? 'selected' : ''}>${e(a.code)} · ${e(a.name)}</option>`).join('')}</optgroup>`).join('');
+};
+
+// רשימת חשבונות "עצלה" — נטענת רק כשפותחים אותה (מהיר גם עם מאות תנועות ומאות חשבונות)
+const lazyAccSelect = (selected) => {
+  const a = state.accounts.find(x => x.id == selected);
+  return `<select class="acc" data-lazy style="flex:1">${a ? `<option value="${a.id}" selected>${e(a.code)} · ${e(a.name)}</option>` : '<option value="">— בחר חשבון —</option>'}</select>`;
+};
+function bindLazySelects(el) {
+  $$('select[data-lazy]', el).forEach(s => {
+    const fill = () => { if (s.dataset.filled) return; const v = s.value; s.innerHTML = accountOptions(v); s.value = v; s.dataset.filled = 1; };
+    s.addEventListener('mousedown', fill); s.addEventListener('focus', fill); s.addEventListener('keydown', fill);
+  });
+}
+
+// ---------- ניתוב ----------
+const ROUTES = {
+  '': ['לוח בקרה', pageDashboard, '🏠'],
+  'todo': ['מה צריך לעשות', pageTodo, '⏰'],
+  'sales': ['הכנסות וחשבוניות', (el) => pageDocs(el, 'sale'), '🧾'],
+  'expenses': ['הוצאות', (el) => pageDocs(el, 'purchase'), '🛒'],
+  'bank': ['בנק ואשראי', pageBank, '🏦'],
+  'vat': ['מע"מ ומקדמות', pageVat, '📤'],
+  'payroll': ['שכר ועובדים', pagePayroll, '👥'],
+  'reports': ['דוחות', pageReports, '📊'],
+  'journal': ['פקודות יומן', pageJournal, '📒'],
+  'settings': ['הגדרות', pageSettings, '⚙️'],
+};
+window.addEventListener('hashchange', () => render());
+
+async function render() {
+  const app = $('#app');
+  if (!state.authed) return renderLogin(app);
+  const route = (location.hash.slice(2) || '').split('?')[0];
+  const [title, fn] = ROUTES[route] || ROUTES[''];
+  const overdue = state._overdue || 0;
+  app.innerHTML = `<div class="layout">
+    <aside class="side no-print">
+      <div class="logo">חשבון<small>הנהלת חשבונות פנימית${state.features && state.features.version ? ' · גרסה ' + e(state.features.version) : ''}</small></div>
+      <select id="company-select">${state.companies.map(c => `<option value="${c.id}" ${c.id === state.cid ? 'selected' : ''}>${e(c.name)}${c.active ? '' : ' (לא פעילה)'}</option>`).join('')}
+        <option value="new">+ חברה חדשה…</option></select>
+      <nav>${Object.entries(ROUTES).map(([k, [t, , ic]]) => (k === 'reports' ? '<div class="sep"></div>' : '') +
+        `<a href="#/${k}" class="${k === route ? 'active' : ''}"><span>${ic}</span>${t}${k === 'todo' && overdue ? `<span class="badge">${overdue}</span>` : ''}</a>`).join('')}
+        <div class="sep"></div><a id="logout">↩ יציאה</a></nav>
+    </aside>
+    <main class="main"><div id="upd"></div><div id="page"><div class="muted">טוען…</div></div></main></div>`;
+  showUpdateBanner();
+  $('#company-select').onchange = async (ev) => {
+    if (ev.target.value === 'new') { ev.target.value = state.cid || ''; return newCompanyModal(); }
+    state.cid = Number(ev.target.value); localStorage.setItem('cid', state.cid); await loadAccounts(); render();
+  };
+  $('#logout').onclick = async () => { await post('/api/logout'); state.authed = false; render(); };
+  document.title = `${title} · חשבון`;
+  if (!state.cid && route !== '') { $('#page').innerHTML = `<div class="card empty">אין עדיין חברות. <a onclick="newCompanyModal()">הוסף חברה ראשונה</a></div>`; return; }
+  try { await fn($('#page')); } catch (ex) { $('#page').innerHTML = `<div class="alert bad">${e(ex.message)}</div>`; }
+}
+
+function renderLogin(app) {
+  const setup = state.needsSetup;
+  app.innerHTML = `<div class="login"><div class="card">
+    <h1>חשבון · הנהלת חשבונות</h1>
+    <p class="muted">${setup ? 'כניסה ראשונה: בחר סיסמה לתוכנה. רק מי שיודע אותה יוכל להיכנס.' : 'הכנס סיסמה'}</p>
+    <form id="lf" class="grid"><input type="password" name="password" placeholder="סיסמה" autofocus required minlength="${setup ? 6 : 1}">
+    ${setup ? '<input type="password" name="password2" placeholder="שוב את הסיסמה" required>' : ''}
+    <button class="primary big">${setup ? 'קבע סיסמה והיכנס' : 'כניסה'}</button></form></div></div>`;
+  $('#lf').onsubmit = async (ev) => {
+    ev.preventDefault(); const d = formData(ev.target);
+    try {
+      if (setup) { if (d.password !== d.password2) return toast('הסיסמאות לא זהות', true); await post('/api/setup', { password: d.password }); }
+      else await post('/api/login', { password: d.password });
+      await boot();
+    } catch (ex) { fail(ex); }
+  };
+}
+
+async function boot() {
+  const s = await api('/api/session');
+  state.authed = s.authed; state.needsSetup = s.needsSetup;
+  if (state.authed) {
+    await loadCompanies(); await loadAccounts();
+    try { state.features = await api('/api/features'); } catch { state.features = {}; }
+    try { const d = await api('/api/deadlines?months=12'); state._overdue = d.filter(x => x.overdue).length; } catch { }
+    if (state.features && state.features.updates) api('/api/update').then(u => { state.update = u; showUpdateBanner(); }).catch(() => { });
+  }
+  render();
+}
+
+// ---------- עדכון גרסה ----------
+function showUpdateBanner() {
+  const el = $('#upd'); const u = state.update;
+  if (!el || !u || !u.available) return;
+  el.innerHTML = `<div class="alert info no-print" style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px">
+    <span>🎁 יש גרסה חדשה של התוכנה (${e(u.latest)}). העדכון לוקח כחצי דקה, והנתונים לא משתנים.</span>
+    <button class="primary" id="updgo">עדכן עכשיו</button></div>`;
+  $('#updgo').onclick = async () => {
+    $('#updgo').disabled = true; $('#updgo').textContent = 'מעדכן…';
+    try { await post('/api/update'); } catch (ex) { fail(ex); $('#updgo').disabled = false; $('#updgo').textContent = 'עדכן עכשיו'; return; }
+    el.innerHTML = '<div class="alert info">מתעדכן… החלון ייטען מחדש לבד.</div>';
+    await new Promise(r => setTimeout(r, 3000));
+    for (let i = 0; i < 60; i++) {
+      try { const r = await fetch('/api/session'); if (r.ok) { location.reload(); return; } } catch { }
+      await new Promise(r => setTimeout(r, 1000));
+    }
+    el.innerHTML = '<div class="alert bad">העדכון לא הסתיים. סגור את התוכנה ופתח שוב מהאייקון.</div>';
+  };
+}
+
+// ---------- חברה חדשה ----------
+function companyForm(c = {}) {
+  return `<form class="form" id="cf">
+    <label class="f">שם החברה<input name="name" required value="${e(c.name)}"></label>
+    <label class="f">ח.פ / עוסק מורשה<input name="vat_id" value="${e(c.vat_id)}"></label>
+    <label class="f">תיק ניכויים<input name="deductions_file" value="${e(c.deductions_file)}"></label>
+    <label class="f">תדירות דיווח מע"מ<select name="vat_period"><option value="bimonthly" ${c.vat_period !== 'monthly' ? 'selected' : ''}>דו-חודשי</option><option value="monthly" ${c.vat_period === 'monthly' ? 'selected' : ''}>חודשי</option></select></label>
+    <label class="f">שיעור מקדמות מס הכנסה (%)<input name="advance_rate" type="number" step="0.01" value="${e(c.advance_rate ?? 0)}"></label>
+    <label class="f">מתחילים לנהל כאן מתאריך<input type="date" name="start_date" value="${e(c.start_date || (c.id ? '' : today().slice(0, 8) + '01'))}"></label>
+    <label class="f">טלפון<input name="phone" value="${e(c.phone)}"></label>
+    <label class="f full">כתובת<input name="address" value="${e(c.address)}"></label>
+    <label class="f">אימייל<input name="email" value="${e(c.email)}"></label>
+    ${c.id ? `<label class="chk"><input type="checkbox" name="active" ${c.active ? 'checked' : ''}> חברה פעילה</label>` : ''}
+    <label class="f full">הערות<textarea name="notes" rows="2">${e(c.notes)}</textarea></label>
+  </form>`;
+}
+function newCompanyModal() {
+  modal('חברה חדשה', companyForm() + `<p class="hint">ייפתח אוטומטית מבנה חשבונות מלא. אפשר אחר כך לייבא את כל ההיסטוריה מקובץ מבנה אחיד של מנהל החשבונות.</p>
+    <div class="actions"><button class="primary" id="save">שמור</button><button data-close>ביטול</button></div>`, {
+    onOpen: (m, close) => $('#save', m).onclick = async () => {
+      const f = $('#cf', m); if (!f.reportValidity()) return;
+      try { const r = await post('/api/companies', formData(f)); state.cid = r.id; localStorage.setItem('cid', r.id); await loadCompanies(); await loadAccounts(); close(); location.hash = '#/settings'; render(); toast('החברה נוצרה'); } catch (ex) { fail(ex); }
+    }
+  });
+}
+window.newCompanyModal = newCompanyModal;
+
+// ---------- לוח בקרה ----------
+async function pageDashboard(el) {
+  const d = await api('/api/dashboard');
+  state._overdue = (await api('/api/deadlines?months=12')).filter(x => x.overdue).length;
+  if (!d.companies.length) { el.innerHTML = `<h1>ברוך הבא</h1><div class="card"><p>כדי להתחיל, הוסף את החברה הראשונה.</p><button class="primary big" onclick="newCompanyModal()">+ חברה חדשה</button></div>`; return; }
+  el.innerHTML = `<h1>לוח בקרה</h1>
+    ${d.deadlines.length ? `<div class="card"><h2>⏰ דיווחים קרובים ובאיחור</h2>${deadlineTable(d.deadlines.slice(0, 12))}<div class="small" style="margin-top:8px"><a href="#/todo">לכל המועדים ←</a></div></div>` : `<div class="alert ok">אין דיווחים פתוחים בשלושת השבועות הקרובים.</div>`}
+    <div class="grid c2">${d.companies.map(c => `<div class="card company-card">
+      <div class="row between"><h2><a data-go="${c.id}" data-r="">${e(c.name)}</a></h2><span class="muted small">${e(c.vat_id || '')}</span></div>
+      <div class="grid c3">
+        <div class="stat">הכנסות מתחילת השנה<b>${money(c.income)}</b></div>
+        <div class="stat">רווח מתחילת השנה<b class="${c.profit < 0 ? 'neg' : ''}">${money(c.profit)}</b></div>
+        <div class="stat">מע"מ צפוי ${e(c.vatPeriod)}<b>${money(c.vatEstimate)}</b></div>
+        <div class="stat">לקוחות חייבים<b>${money(c.receivable)}</b></div>
+        <div class="stat">חוב לספקים<b>${money(c.payable)}</b></div>
+        <div class="stat">עובדים פעילים<b>${c.employees}</b></div>
+      </div>
+      <div style="margin-top:12px">${c.banks.map(b => `<div class="bank-chip"><span>${b.kind === 'bank' ? '🏦' : '💳'} ${e(b.name)}</span>${money(b.kind === 'bank' ? b.balance : -b.balance)}</div>`).join('') || '<span class="muted small">אין חשבונות בנק. <a data-go="' + c.id + '" data-r="bank">הוסף</a></span>'}</div>
+      ${c.pendingBank ? `<div class="alert warn" style="margin:10px 0 0">${c.pendingBank} תנועות בנק/אשראי מחכות לשיוך. <a data-go="${c.id}" data-r="bank">לשיוך ←</a></div>` : ''}
+      ${!c.advance_rate && c.profit > 0 ? `<div class="alert bad" style="margin:10px 0 0">החברה ברווח אבל שיעור המקדמות הוא 0%. מצטבר חוב מס. <a data-go="${c.id}" data-r="settings">עדכן שיעור</a></div>` : ''}
+    </div>`).join('')}</div>`;
+  $$('[data-go]', el).forEach(a => a.onclick = async () => { state.cid = Number(a.dataset.go); localStorage.setItem('cid', state.cid); await loadAccounts(); location.hash = '#/' + a.dataset.r; render(); });
+  bindDeadlineButtons(el);
+}
+
+function deadlineTable(list) {
+  if (!list.length) return '<div class="empty">אין</div>';
+  return `<div class="table-wrap"><table><tr><th>מועד</th><th>חברה</th><th>מה</th><th>תקופה</th><th>סכום</th><th>מצב</th><th></th></tr>
+    ${list.map(d => `<tr><td>${fmtDate(d.due_date)}</td><td>${e(d.company)}</td><td>${e(d.kind_label)}</td><td>${e(d.period_label)}</td>
+      <td>${d.amount != null ? money(d.amount) : ''}</td>
+      <td>${d.status === 'paid' ? '<span class="pill ok">שולם</span>' : d.status === 'filed' ? '<span class="pill info">דווח</span>' : d.overdue ? `<span class="pill bad">באיחור ${-d.days_left} ימים</span>` : `<span class="pill warn">עוד ${d.days_left} ימים</span>`}</td>
+      <td class="row">${d.kind === 'reminder' ? `<button class="small" data-rem="${d.reminder_id}">בוצע</button>` :
+        d.status !== 'paid' ? `${['vat', 'advance'].includes(d.kind) && d.status === 'open' ? `<button class="small" data-open-vat="${d.company_id}" data-period="${d.period}">פתח דוח</button>` : ''}
+        ${d.status === 'open' && d.kind === 'withholding' ? `<button class="small" data-open-pay="${d.company_id}" data-period="${d.period}">פתח שכר</button>` : ''}
+        <button class="small" data-mark="${d.company_id}|${d.kind}|${d.period}|${d.status === 'open' ? 'filed' : 'paid'}">${d.status === 'open' ? 'סמן שדווח' : 'סמן ששולם'}</button>` : ''}</td></tr>`).join('')}</table></div>`;
+}
+function bindDeadlineButtons(el) {
+  $$('[data-mark]', el).forEach(b => b.onclick = async () => {
+    const [c, kind, period, status] = b.dataset.mark.split('|');
+    const conf = status === 'filed' ? prompt('מספר אישור הגשה (לא חובה):', '') : null;
+    if (conf === null && status === 'filed') return;
+    try { await post(`/api/c/${c}/filings/status`, { kind, period, status, confirmation: conf || undefined }); toast('עודכן'); render(); } catch (ex) { fail(ex); }
+  });
+  $$('[data-rem]', el).forEach(b => b.onclick = async () => { await post(`/api/reminders/${b.dataset.rem}/done`); render(); });
+  $$('[data-open-vat]', el).forEach(b => b.onclick = async () => { state.cid = Number(b.dataset.openVat); localStorage.setItem('cid', state.cid); await loadAccounts(); location.hash = `#/vat?p=${b.dataset.period}`; });
+  $$('[data-open-pay]', el).forEach(b => b.onclick = async () => { state.cid = Number(b.dataset.openPay); localStorage.setItem('cid', state.cid); await loadAccounts(); location.hash = `#/payroll?p=${b.dataset.period}`; });
+}
+const qp = (k) => new URLSearchParams(location.hash.split('?')[1] || '').get(k);
+
+// ---------- מה צריך לעשות ----------
+async function pageTodo(el) {
+  const list = await api('/api/deadlines?months=12');
+  state._overdue = list.filter(x => x.overdue).length;
+  const open = list.filter(d => d.status === 'open'), done = list.filter(d => d.status !== 'open');
+  el.innerHTML = `<div class="row between"><h1>מה צריך לעשות</h1><button class="primary" id="add-rem">+ תזכורת</button></div>
+    <div class="alert info">המועדים לפי דיווח מקוון: מע"מ ומקדמות עד ה־19 בחודש, ניכויים וביטוח לאומי (102) עד ה־15. רשות המסים דוחה לפעמים מועדים — כדאי לבדוק באתר שלה לפני חגים.</div>
+    <div class="card"><h2>פתוח (${open.length})</h2>${deadlineTable(open)}</div>
+    <div class="card"><details><summary>הושלם (${done.length})</summary>${deadlineTable(done)}</details></div>`;
+  bindDeadlineButtons(el);
+  $('#add-rem').onclick = () => modal('תזכורת חדשה', `<form class="form" id="rf">
+      <label class="f full">מה צריך לעשות<input name="title" required placeholder="למשל: לענות לשומה בהתכתבות על הוצאות עודפות"></label>
+      <label class="f">עד מתי<input type="date" name="due_date" required></label>
+      <label class="f">חברה<select name="company_id"><option value="">כללי</option>${state.companies.map(c => `<option value="${c.id}" ${c.id === state.cid ? 'selected' : ''}>${e(c.name)}</option>`).join('')}</select></label>
+      <label class="f full">הערות<input name="notes"></label></form>
+      <div class="actions"><button class="primary" id="s">שמור</button><button data-close>ביטול</button></div>`, {
+    onOpen: (m, close) => $('#s', m).onclick = async () => { const f = $('#rf', m); if (!f.reportValidity()) return; await post('/api/reminders', formData(f)); close(); render(); }
+  });
+}
+
+// ---------- מסמכים ----------
+const KIND_LABEL = { sale_invoice: 'חשבונית מס', sale_invoice_receipt: 'חשבונית מס קבלה', sale_receipt: 'קבלה', sale_credit: 'חשבונית זיכוי', purchase_invoice: 'חשבונית ספק', purchase_credit: 'זיכוי מספק' };
+async function pageDocs(el, side) {
+  const q = qp('q') || '';
+  const [docs, open] = await Promise.all([api(C(`/documents?side=${side}&q=${encodeURIComponent(q)}`)), api(C(`/reports/open?side=${side}`))]);
+  const sale = side === 'sale';
+  el.innerHTML = `<div class="row between"><h1>${sale ? 'הכנסות וחשבוניות' : 'הוצאות'} · ${e(company().name)}</h1>
+    <div class="row">${sale ? `<button class="primary" data-new="sale_invoice">+ חשבונית מס</button><button data-new="sale_invoice_receipt">+ חשבונית מס קבלה</button><button data-new="sale_receipt">+ קבלה</button><button data-new="sale_credit">+ זיכוי</button>`
+      : `<button class="primary big" data-new="purchase_invoice">+ קליטת חשבונית ספק</button><button data-new="purchase_credit">+ זיכוי מספק</button>`}</div></div>
+    ${open.length ? `<div class="card"><h2>${sale ? 'לקוחות עם יתרה פתוחה' : 'ספקים שעוד לא שולמו'}</h2><div class="row">${open.slice(0, 8).map(o => `<span class="pill ${sale ? 'warn' : 'info'}">${e(o.contact_name || '—')}: ${money(o.open)}</span>`).join('')}</div></div>` : ''}
+    <div class="card"><div class="row" style="margin-bottom:10px"><input id="q" placeholder="חיפוש לפי שם, מספר או תיאור" value="${e(q)}" style="width:300px"><button id="qs">חפש</button></div>
+    ${docs.length ? `<div class="table-wrap"><table><tr><th>תאריך</th><th>סוג</th><th>מספר</th><th>${sale ? 'לקוח' : 'ספק'}</th><th>תיאור</th><th>לפני מע"מ</th><th>מע"מ</th><th>סה"כ</th><th>מצב</th></tr>
+      ${docs.map(d => `<tr class="click" data-id="${d.id}"><td>${fmtDate(d.date)}</td><td>${e(d.kind_label)}</td><td>${e(d.number || '')}</td><td>${e(d.contact_name || '')}</td><td class="small">${e(d.description || '')}</td>
+        <td>${money(d.net)}</td><td>${money(d.vat)}</td><td>${money(d.total)}</td>
+        <td>${d.status === 'paid' ? '<span class="pill ok">שולם</span>' : ['sale_invoice', 'purchase_invoice'].includes(d.kind) ? `<span class="pill warn">פתוח ${d.paid_amount ? '(שולם חלקית)' : ''}</span>` : ''}
+        ${d.kind.startsWith('sale_invoice') && d.net > 500000 && !d.allocation_number ? '<span class="pill bad">חסר מספר הקצאה?</span>' : ''}${d.file_name ? ' 📎' : ''}</td></tr>`).join('')}</table></div>`
+      : `<div class="empty">אין עדיין מסמכים.${sale ? '' : ' לחץ "קליטת חשבונית ספק" כדי להתחיל.'}</div>`}</div>`;
+  $$('[data-new]', el).forEach(b => b.onclick = () => (b.dataset.new.startsWith('sale') ? saleDocModal : purchaseDocModal)(b.dataset.new));
+  $$('tr[data-id]', el).forEach(tr => tr.onclick = () => viewDoc(Number(tr.dataset.id)));
+  const go = () => { location.hash = `#/${sale ? 'sales' : 'expenses'}?q=${encodeURIComponent($('#q').value)}`; };
+  $('#qs').onclick = go; $('#q').onkeydown = (ev) => { if (ev.key === 'Enter') go(); };
+}
+
+async function contactsDatalist(kind) {
+  const list = await api(C('/contacts'));
+  return `<datalist id="contacts">${list.filter(c => kind === 'any' || c.kind === kind || c.kind === 'both').map(c => `<option value="${e(c.name)}">`).join('')}</datalist>`;
+}
+
+async function saleDocModal(kind) {
+  const [{ next }, dl, banks, openInv] = await Promise.all([api(C(`/documents/next-number/${kind}`)), contactsDatalist('customer'), api(C('/bank-accounts')), kind === 'sale_receipt' ? api(C('/documents?kind=sale_invoice&status=open')) : []]);
+  const isReceipt = kind === 'sale_receipt', hasPayment = kind === 'sale_invoice_receipt' || isReceipt;
+  modal(`${KIND_LABEL[kind]} מספר ${next}`, `<form id="df">${dl}
+    <div class="form c3">
+      <label class="f">לקוח<input name="contact_name" list="contacts" required autocomplete="off"></label>
+      <label class="f">ח.פ / ע.מ של הלקוח<input name="contact_tax_id"></label>
+      <label class="f">תאריך<input type="date" name="date" value="${today()}" required></label>
+    </div>
+    ${isReceipt ? `<div class="form" style="margin-top:12px"><label class="f">סכום שהתקבל (₪)<input name="total" type="number" step="0.01" required></label>
+      <label class="f">על חשבון חשבונית<select name="invoice_id"><option value="">—</option>${openInv.map(d => `<option value="${d.id}">${e(d.number)} · ${e(d.contact_name)} · ${money(d.total - d.paid_amount, { plain: true })}</option>`).join('')}</select></label></div>`
+      : `<table class="lines" style="margin-top:14px"><tr><th style="width:55%">פירוט</th><th>כמות</th><th>מחיר ליחידה (לפני מע"מ)</th><th>סה"כ</th><th></th></tr><tbody id="lines"></tbody></table>
+      <button type="button" class="small" id="addl" style="margin-top:6px">+ שורה</button>`}
+    <div class="form c3" style="margin-top:14px">
+      ${!isReceipt ? `<label class="chk"><input type="checkbox" name="vat_exempt" value="1"> ללא מע"מ (ייצוא / פטור)</label>` : ''}
+      ${hasPayment ? `<label class="f">אמצעי תשלום<select name="payment_method"><option value="transfer">העברה בנקאית</option><option value="check">המחאה</option><option value="cash">מזומן</option><option value="credit">כרטיס אשראי</option></select></label>
+        <label class="f">לחשבון בנק<select name="bank_account_id">${banks.filter(b => b.kind === 'bank').map(b => `<option value="${b.id}">${e(b.name)}</option>`).join('') || '<option value="">בנק כללי</option>'}</select></label>` : ''}
+      ${!isReceipt ? `<label class="f">מספר הקצאה (חשבוניות ישראל)<input name="allocation_number" placeholder="9 ספרות"></label>` : ''}
+      <label class="f full">הערה על המסמך<input name="description"></label>
+    </div>
+    ${!isReceipt ? `<div class="row" style="justify-content:flex-end;margin-top:10px"><div id="totals" class="small"></div></div>` : ''}
+    <div id="alloc-hint"></div>
+    </form>
+    <div class="actions"><button class="primary" id="save">הפק ${KIND_LABEL[kind]}</button><button data-close>ביטול</button></div>`, {
+    wide: true, onOpen: (m, close) => {
+      const addLine = () => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td><input name="ld" required></td><td><input name="lq" type="number" step="0.01" value="1"></td><td><input name="lp" type="number" step="0.01" required></td><td class="num lt"></td><td><button type="button" class="small x">×</button></td>`;
+        $('.x', tr).onclick = () => { tr.remove(); recalc(); };
+        $('#lines', m).appendChild(tr); $$('input', tr).forEach(i => i.oninput = recalc);
+      };
+      const recalc = () => {
+        if (isReceipt) return;
+        let net = 0;
+        $$('#lines tr', m).forEach(tr => { const t = Number($('[name=lq]', tr).value || 0) * Number($('[name=lp]', tr).value || 0); net += t; $('.lt', tr).textContent = t.toLocaleString('he-IL', { minimumFractionDigits: 2 }); });
+        const exempt = $('[name=vat_exempt]', m).checked; const vat = exempt ? 0 : Math.round(net * 18) / 100;
+        $('#totals', m).innerHTML = `לפני מע"מ: <b>${net.toLocaleString('he-IL', { minimumFractionDigits: 2 })}</b> · מע"מ 18%: <b>${vat.toLocaleString('he-IL', { minimumFractionDigits: 2 })}</b> · <span style="font-size:17px">סה"כ: <b>${(net + vat).toLocaleString('he-IL', { minimumFractionDigits: 2 })} ₪</b></span>`;
+        $('#alloc-hint', m).innerHTML = !exempt && net > 5000 && !$('[name=allocation_number]', m).value ? `<div class="alert warn">מעל 5,000 ₪ לפני מע"מ: אם הלקוח עוסק מורשה, הוא צריך מספר הקצאה כדי לקזז את המע"מ. מבקשים אותו באזור האישי באתר רשות המסים ("בקשה למספר הקצאה") ומדביקים כאן. אפשר להוסיף גם אחרי ההפקה.</div>` : '';
+      };
+      if (!isReceipt) { $('#addl', m).onclick = addLine; addLine(); $('[name=vat_exempt]', m).onchange = recalc; $('[name=allocation_number]', m).oninput = recalc; }
+      $('#save', m).onclick = async () => {
+        const f = $('#df', m); if (!f.reportValidity()) return;
+        const d = formData(f); d.kind = kind;
+        if (!isReceipt) d.lines = $$('#lines tr', m).map(tr => ({ description: $('[name=ld]', tr).value, quantity: $('[name=lq]', tr).value, unit_price: $('[name=lp]', tr).value }));
+        if (!d.vat_exempt) delete d.vat_exempt;
+        try { const r = await post(C('/documents'), d); close(); r.warnings.forEach(w => toast(w)); toast(`${KIND_LABEL[kind]} הופקה`); await viewDoc(r.id); render(); } catch (ex) { fail(ex); }
+      };
+    }
+  });
+}
+
+const VAT_DED = [[100, 'מלא (100%)'], [66.67, 'רכב פרטי / טלפון (2/3)'], [25, 'רבע (25%)'], [0, 'ללא קיזוז (כיבוד, מתנות, חו"ל)']];
+async function purchaseDocModal(kind) {
+  const dl = await contactsDatalist('supplier');
+  const commonCodes = ['5000', '5100', '5200', '7000', '7010', '7020', '7030', '7040', '7050', '7060', '7070', '7080', '7090', '7100', '7110', '7120', '7190', '8000', '1500', '9000'];
+  modal(KIND_LABEL[kind], `<form id="pf" class="form c3">${dl}
+      <label class="f">ספק<input name="contact_name" list="contacts" required autocomplete="off"></label>
+      <label class="f">ח.פ / ע.מ של הספק<input name="contact_tax_id"></label>
+      <label class="f">תאריך החשבונית<input type="date" name="date" value="${today()}" required></label>
+      <label class="f">מספר החשבונית אצל הספק<input name="number"></label>
+      <label class="f">סכום כולל מע"מ (₪)<input name="total" type="number" step="0.01" required></label>
+      <label class="f">מתוכו מע"מ (ריק = 18% אוטומטי)<input name="vat" type="number" step="0.01"></label>
+      <label class="f full">סוג ההוצאה<select name="account_id" required>${accountOptions(null, a => ['cogs', 'expense', 'finance', 'other'].includes(a.type) || commonCodes.includes(a.code) || a.role === 'fixed_assets')}</select></label>
+      <label class="f">כמה מהמע"מ מקזזים<select name="vat_deductible_pct">${VAT_DED.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
+      <label class="chk"><input type="checkbox" name="is_asset" value="1"> ציוד / רכוש קבוע (תשומות ציוד)</label>
+      <label class="f">מספר הקצאה (אם מעל 5,000 ₪)<input name="allocation_number"></label>
+      <label class="f full">תיאור<input name="description" placeholder="למשל: חומרי אלומיניום לפרויקט נתב&quot;ג"></label>
+      <label class="f full">צילום / PDF של החשבונית<input type="file" name="file" accept=".pdf,image/*"></label>
+      ${state.features && state.features.ai ? '<div class="full"><button type="button" id="ai" class="small">✨ קרא את החשבונית ומלא אוטומטית</button> <span class="hint">בחר קודם קובץ</span></div>' : ''}
+      <div class="full hint" id="vat-hint"></div>
+    </form><div class="actions"><button class="primary" id="save">שמור</button><button data-close>ביטול</button></div>`, {
+    wide: true, onOpen: (m, close) => {
+      const f = $('#pf', m);
+      const hint = () => {
+        const t = Number(f.total.value || 0); const v = f.vat.value !== '' ? Number(f.vat.value) : Math.round(t * 18 / 118 * 100) / 100;
+        const ded = Math.round(v * Number(f.vat_deductible_pct.value)) / 100;
+        $('#vat-hint', m).textContent = t ? `לפני מע"מ: ${(t - v).toLocaleString('he-IL', { minimumFractionDigits: 2 })} ₪ · מע"מ: ${v.toLocaleString('he-IL', { minimumFractionDigits: 2 })} ₪ · יקוזז: ${ded.toLocaleString('he-IL', { minimumFractionDigits: 2 })} ₪` : '';
+      };
+      ['total', 'vat', 'vat_deductible_pct'].forEach(n => f[n].oninput = hint);
+      f.contact_name.onchange = async () => { // זכירת סוג ההוצאה הקודם של הספק
+        const prev = (await api(C(`/documents?side=purchase&q=${encodeURIComponent(f.contact_name.value)}`)))[0];
+        if (prev && prev.contact_name === f.contact_name.value) { f.account_id.value = prev.account_id; f.vat_deductible_pct.value = String(prev.vat_deductible_pct); hint(); }
+      };
+      if ($('#ai', m)) $('#ai', m).onclick = async () => {
+        if (!f.file.files[0]) return toast('בחר קודם קובץ', true);
+        const b = $('#ai', m); b.disabled = true; b.textContent = 'קורא…';
+        try {
+          const fd = new FormData(); fd.append('file', f.file.files[0]);
+          const x = await api(C('/documents/extract'), { method: 'POST', body: fd });
+          if (x.supplier_name) f.contact_name.value = x.supplier_name; if (x.supplier_tax_id) f.contact_tax_id.value = x.supplier_tax_id;
+          if (x.invoice_number) f.number.value = x.invoice_number; if (x.date) f.date.value = x.date; if (x.total) f.total.value = x.total;
+          if (x.vat != null) f.vat.value = x.vat; if (x.allocation_number) f.allocation_number.value = x.allocation_number; if (x.description) f.description.value = x.description;
+          if (x.account_id) f.account_id.value = x.account_id; if (x.vat_deductible_pct != null) f.vat_deductible_pct.value = String(x.vat_deductible_pct);
+          hint(); toast('מולא אוטומטית — בדוק לפני שמירה');
+        } catch (ex) { fail(ex); } finally { b.disabled = false; b.textContent = '✨ קרא את החשבונית ומלא אוטומטית'; }
+      };
+      $('#save', m).onclick = async () => {
+        if (!f.reportValidity()) return;
+        const d = formData(f); delete d.file; d.kind = kind; if (!d.is_asset) delete d.is_asset; if (d.vat === '') delete d.vat;
+        const fd = new FormData(); fd.append('payload', JSON.stringify(d)); if (f.file.files[0]) fd.append('file', f.file.files[0]);
+        try { await api(C('/documents'), { method: 'POST', body: fd }); close(); toast('נקלט ונרשם'); render(); } catch (ex) { fail(ex); }
+      };
+    }
+  });
+}
+
+async function viewDoc(id) {
+  const d = await api(C(`/documents/${id}`));
+  const sale = d.kind.startsWith('sale');
+  const co = d.company;
+  const body = sale ? `<div class="doc-print">
+      <div class="hd"><div><div class="title">${e(d.kind_label)} ${e(d.number)}</div><div class="muted">מקור</div></div>
+        <div style="text-align:left"><b>${e(co.name)}</b><br>${co.vat_id ? `ח.פ ${e(co.vat_id)}<br>` : ''}${e(co.address || '')}<br>${e(co.phone || '')} ${e(co.email || '')}</div></div>
+      <div class="row between" style="margin-bottom:14px"><div>לכבוד: <b>${e(d.contact_name)}</b>${d.contact_tax_id ? ` · ח.פ ${e(d.contact_tax_id)}` : ''}</div><div>תאריך: ${fmtDate(d.date)}</div></div>
+      ${d.allocation_number ? `<div style="margin-bottom:10px">מספר הקצאה: <b>${e(d.allocation_number)}</b></div>` : ''}
+      ${d.lines.length ? `<table><tr><th>פירוט</th><th>כמות</th><th>מחיר</th><th>סה"כ</th></tr>${d.lines.map(l => `<tr><td>${e(l.description)}</td><td class="num">${l.quantity}</td><td>${money(l.unit_price)}</td><td>${money(l.total)}</td></tr>`).join('')}</table>` : `<p>${e(d.description || 'תקבול')}</p>`}
+      <div class="tot">${d.kind !== 'sale_receipt' ? `<div><span>סה"כ לפני מע"מ</span>${money(d.net)}</div><div><span>מע"מ ${d.vat_rate}%</span>${money(d.vat)}</div>` : ''}<div class="grand"><span>סה"כ ${d.kind === 'sale_credit' ? 'לזיכוי' : 'לתשלום'}</span>${money(d.total)}</div></div>
+      ${d.payment_method ? `<p class="small">שולם ב${{ transfer: 'העברה בנקאית', check: 'המחאה', cash: 'מזומן', credit: 'כרטיס אשראי' }[d.payment_method] || ''}</p>` : ''}
+      ${d.description && d.lines.length ? `<p class="small">${e(d.description)}</p>` : ''}
+      <p class="hint" style="margin-top:30px">מסמך ממוחשב</p></div>`
+    : `<div class="grid c3"><div class="stat">ספק<b style="direction:rtl">${e(d.contact_name)}</b></div><div class="stat">תאריך<b>${fmtDate(d.date)}</b></div><div class="stat">מספר<b>${e(d.number || '—')}</b></div>
+      <div class="stat">לפני מע"מ<b>${money(d.net)}</b></div><div class="stat">מע"מ (${d.vat_deductible_pct}% מקוזז)<b>${money(d.vat)}</b></div><div class="stat">סה"כ<b>${money(d.total)}</b></div></div>
+      <p>${e(d.description || '')}</p>${d.file_name ? `<p><a href="${C(`/documents/${d.id}/file`)}" target="_blank">📎 פתח את קובץ החשבונית</a></p>` : ''}`;
+  modal(d.kind_label, body + `<div class="actions no-print">${sale ? '<button class="primary" onclick="window.print()">🖨 הדפסה / PDF</button>' : ''}
+    ${d.kind.startsWith('sale_invoice') ? '<button id="alloc">עדכן מספר הקצאה</button>' : ''}
+    ${!sale ? '<button class="danger" id="delete">מחק</button>' : ''}<button data-close>סגור</button></div>`, {
+    wide: true, onOpen: (m, close) => {
+      if ($('#alloc', m)) $('#alloc', m).onclick = async () => { const n = prompt('מספר הקצאה:', d.allocation_number || ''); if (n === null) return; await put(C(`/documents/${id}/allocation`), { allocation_number: n }); close(); viewDoc(id); };
+      if ($('#delete', m)) $('#delete', m).onclick = async () => { if (!confirm('למחוק את החשבונית ואת הרישום שלה?')) return; try { await del(C(`/documents/${id}`)); close(); render(); } catch (ex) { fail(ex); } };
+    }
+  });
+}
+
+// ---------- בנק ואשראי ----------
+async function pageBank(el) {
+  const status = qp('s') || 'new';
+  const [banks, txns] = await Promise.all([api(C('/bank-accounts')), api(C(`/bank/txns?status=${status}`))]);
+  el.innerHTML = `<div class="row between"><h1>בנק ואשראי · ${e(company().name)}</h1><div class="row"><button id="addba">+ חשבון בנק / כרטיס אשראי</button></div></div>
+    <div class="alert info">איך מחברים: מורידים מאתר הבנק או חברת האשראי את קובץ התנועות (אקסל או CSV) ומעלים כאן. התוכנה מזהה את העמודות לבד, לא מייבאת פעמיים את אותה תנועה, ומציעה לאיזה סעיף לשייך. אחרי שמשייכים ספק פעם אחת עם "זכור", זה קורה לבד.</div>
+    <div class="grid c3">${banks.map(b => `<div class="card"><div class="row between"><b>${b.kind === 'bank' ? '🏦' : '💳'} ${e(b.name)}</b><span class="muted small">${e([b.bank, b.branch, b.number].filter(Boolean).join('-'))}</span></div>
+      <div class="stat" style="margin:8px 0">יתרה בספרים<b>${money(b.kind === 'bank' ? b.balance : -b.balance)}</b></div>
+      ${b.pending ? `<span class="pill warn">${b.pending} מחכות לשיוך</span>` : '<span class="pill ok">הכל משויך</span>'}
+      <div class="row" style="margin-top:10px"><button class="primary small" data-imp="${b.id}">⬆ ייבוא קובץ</button><button class="small" data-rec="${b.id}">התאמת בנק</button></div></div>`).join('') || '<div class="card empty">אין עדיין חשבונות. הוסף חשבון בנק או כרטיס אשראי.</div>'}</div>
+    <div class="card"><div class="row between"><div class="tabs" style="margin:0;border:0">${[['new', 'לשיוך'], ['posted', 'משויכות'], ['ignored', 'הוסתרו']].map(([k, l]) => `<a class="${status === k ? 'active' : ''}" href="#/bank?s=${k}">${l}</a>`).join('')}</div>
+      ${status === 'new' && txns.some(t => t.suggestion && t.suggestion.confidence === 'high') ? `<button class="primary" id="auto">✓ שייך אוטומטית את ${txns.filter(t => t.suggestion && t.suggestion.confidence === 'high').length} ההצעות הבטוחות</button>` : ''}</div>
+    ${txns.length ? `<div class="table-wrap"><table><tr><th>תאריך</th><th>חשבון</th><th>תיאור</th><th>סכום</th>${status === 'new' ? '<th style="width:38%">שיוך</th><th></th>' : '<th></th>'}</tr>
+      ${txns.map(t => `<tr data-t="${t.id}"><td>${fmtDate(t.date)}</td><td class="small">${e(t.bank_name)}</td><td>${e(t.description)}${t.reference ? `<div class="hint">אסמכתא ${e(t.reference)}</div>` : ''}</td><td>${money(t.amount)}</td>
+        ${status === 'new' ? `<td>${t.suggestion && t.suggestion.type === 'document' ? `<label class="chk"><input type="checkbox" class="usedoc" checked> ${e(t.suggestion.label)}</label>` : ''}
+          <div class="row assign" ${t.suggestion && t.suggestion.type === 'document' ? 'style="display:none"' : ''}>${lazyAccSelect(t.suggestion && t.suggestion.account_id)}
+          ${t.amount < 0 ? `<select class="vatp" title="מע"מ לקיזוז"><option value="0">בלי מע"מ</option><option value="100" ${t.suggestion && t.suggestion.vat_pct == 100 ? 'selected' : ''}>כולל מע"מ</option><option value="66.67" ${t.suggestion && t.suggestion.vat_pct == 66.67 ? 'selected' : ''}>מע"מ 2/3</option></select>` : ''}
+          <label class="chk small"><input type="checkbox" class="learn"> זכור</label></div>
+          ${t.suggestion && t.suggestion.type !== 'document' ? `<div class="hint">${t.suggestion.confidence === 'high' ? '✓ לפי כלל שלמדת' : 'הצעה: ' + e(t.suggestion.label || '')}</div>` : ''}</td>
+          <td class="row"><button class="primary small" data-post="${t.id}">שייך</button><button class="small" data-ign="${t.id}" title="לא רלוונטי (למשל העברה בין חשבונות שכבר נרשמה)">הסתר</button></td>`
+        : `<td>${status === 'posted' ? `<button class="small" data-unpost="${t.id}">בטל שיוך</button>` : `<button class="small" data-unign="${t.id}">החזר</button>`}</td>`}</tr>`).join('')}</table></div>` : `<div class="empty">${status === 'new' ? 'אין תנועות שמחכות לשיוך 👍' : 'אין'}</div>`}</div>`;
+
+  $('#addba').onclick = () => modal('חשבון בנק / כרטיס אשראי', `<form class="form" id="bf">
+    <label class="f">סוג<select name="kind"><option value="bank">חשבון בנק</option><option value="credit_card">כרטיס אשראי</option></select></label>
+    <label class="f">שם (למשל: פועלים עסקי / ישראכרט 1234)<input name="name" required></label>
+    <label class="f">בנק / חברת אשראי<input name="bank"></label><label class="f">סניף<input name="branch"></label><label class="f">מספר חשבון / 4 ספרות אחרונות<input name="number"></label></form>
+    <div class="actions"><button class="primary" id="s">שמור</button><button data-close>ביטול</button></div>`, {
+    onOpen: (m, close) => $('#s', m).onclick = async () => { const f = $('#bf', m); if (!f.reportValidity()) return; try { await post(C('/bank-accounts'), formData(f)); await loadAccounts(); close(); render(); } catch (ex) { fail(ex); } }
+  });
+  $$('[data-imp]', el).forEach(b => b.onclick = () => importModal(Number(b.dataset.imp)));
+  $$('[data-rec]', el).forEach(b => b.onclick = async () => {
+    const r = await api(C(`/bank-accounts/${b.dataset.rec}/reconcile`));
+    modal(`התאמת בנק · ${e(r.bank.name)}`, r.statementDate ? `<div class="grid c3"><div class="stat">יתרה בדף הבנק (${fmtDate(r.statementDate)})<b>${money(r.statementBalance)}</b></div>
+      <div class="stat">יתרה בספרים לאותו תאריך<b>${money(r.bank.kind === 'bank' ? r.booksBalance : -r.booksBalance)}</b></div><div class="stat">הפרש<b class="${r.difference ? 'neg' : ''}">${money(r.difference)}</b></div></div>
+      ${r.difference ? `<div class="alert warn" style="margin-top:12px">יש הפרש. בדרך כלל זה בגלל ${r.pendingCount} תנועות שעוד לא שויכו (סה"כ ${money(r.pendingSum)}), או יתרת פתיחה שחסרה. שייך את התנועות, ואם נשאר הפרש — רשום פקודת יתרת פתיחה.</div>` : '<div class="alert ok" style="margin-top:12px">הספרים מתאימים לבנק ✓</div>'}`
+      + (r.openingGap ? `<div class="alert info">לפי הקובץ, היתרה ב־${fmtDate(r.openingDate)} הייתה גבוהה ב־${money(r.openingGap)} ממה שרשום בספרים — כנראה יתרת פתיחה שעוד לא נרשמה.<br><button class="primary small" id="op" style="margin-top:8px">רשום יתרת פתיחה ${money(r.openingGap, { plain: true })} ₪</button></div>` : '')
+      : '<div class="empty">הקובץ שיובא לא כולל עמודת יתרה, אז אי אפשר להשוות אוטומטית.</div>', {
+      onOpen: (m, close) => { if ($('#op', m)) $('#op', m).onclick = async () => { const amt = r.bank.kind === 'bank' ? r.openingGap : -r.openingGap; await post(C(`/bank-accounts/${r.bank.id}/opening`), { date: r.openingDate, amount: amt }); close(); toast('יתרת הפתיחה נרשמה'); render(); }; }
+    });
+  });
+  if ($('#auto')) $('#auto').onclick = async () => { try { const r = await post(C('/bank/auto'), {}); toast(`שויכו ${r.posted} תנועות`); r.errors.forEach(x => toast(x, true)); render(); } catch (ex) { fail(ex); } };
+  $$('[data-post]', el).forEach(b => b.onclick = async () => {
+    const tr = b.closest('tr'); const t = txns.find(x => x.id == b.dataset.post);
+    const useDoc = $('.usedoc', tr) && $('.usedoc', tr).checked;
+    const body = useDoc ? { document_id: t.suggestion.document_id } : { account_id: $('.acc', tr).value, vat_pct: $('.vatp', tr) ? $('.vatp', tr).value : 0, rule_id: t.suggestion && t.suggestion.rule_id };
+    if (!useDoc && !body.account_id) return toast('בחר חשבון', true);
+    if (!useDoc && $('.learn', tr).checked) {
+      const pattern = prompt('כל תנועה שהתיאור שלה כולל את הטקסט הזה תשויך אוטומטית לאותו חשבון:', t.description.replace(/\d{3,}/g, '').trim());
+      if (pattern) Object.assign(body, { learn: true, pattern });
+    }
+    try { await post(C(`/bank/txns/${t.id}/post`), body); tr.remove(); toast('שויך'); } catch (ex) { fail(ex); }
+  });
+  bindLazySelects(el);
+  $$('.usedoc', el).forEach(c => c.onchange = () => { $('.assign', c.closest('td')).style.display = c.checked ? 'none' : ''; });
+  $$('[data-ign]', el).forEach(b => b.onclick = async () => { await post(C(`/bank/txns/${b.dataset.ign}/ignore`), {}); b.closest('tr').remove(); });
+  $$('[data-unign]', el).forEach(b => b.onclick = async () => { await post(C(`/bank/txns/${b.dataset.unign}/ignore`), { ignore: false }); render(); });
+  $$('[data-unpost]', el).forEach(b => b.onclick = async () => { if (!confirm('לבטל את השיוך ואת הרישום?')) return; await post(C(`/bank/txns/${b.dataset.unpost}/unpost`), {}); render(); });
+}
+
+function importModal(bankId, preview) {
+  modal('ייבוא קובץ תנועות', `<form id="if"><label class="f">קובץ אקסל או CSV מהבנק / מחברת האשראי<input type="file" name="file" accept=".xlsx,.xls,.csv" required></label>
+    ${preview ? `<div class="alert warn" style="margin-top:12px">לא זיהיתי את העמודות. בחר אותן ידנית:</div>
+      <div class="table-wrap" style="max-height:200px"><table>${preview.slice(0, 8).map((r, i) => `<tr><td class="hint">${i}</td>${r.map(c => `<td class="small">${e(c)}</td>`).join('')}</tr>`).join('')}</table></div>
+      <div class="form c3" style="margin-top:10px"><label class="f">שורת כותרת<input name="headerRow" type="number" value="0"></label>
+      ${['date:תאריך', 'description:תיאור', 'amount:סכום (אם עמודה אחת)', 'debit:חובה', 'credit:זכות', 'balance:יתרה'].map(x => { const [k, l] = x.split(':'); return `<label class="f">עמודת ${l}<select name="m_${k}"><option value="">—</option>${(preview[0] || []).map((_, i) => `<option value="${i}">${i}</option>`).join('')}</select></label>`; }).join('')}</div>` : ''}
+    </form><div class="actions"><button class="primary" id="go">ייבא</button><button data-close>ביטול</button></div>`, {
+    onOpen: (m, close) => $('#go', m).onclick = async () => {
+      const f = $('#if', m); if (!f.reportValidity()) return;
+      const fd = new FormData(); fd.append('file', f.file.files[0]);
+      if (preview) {
+        const map = {}; for (const k of ['date', 'description', 'amount', 'debit', 'credit', 'balance']) if (f['m_' + k].value !== '') map[k] = Number(f['m_' + k].value);
+        fd.append('mapping', JSON.stringify({ headerRow: f.headerRow.value, map }));
+      }
+      try { const r = await api(C(`/bank-accounts/${bankId}/import`), { method: 'POST', body: fd }); close(); toast(`נמצאו ${r.found} תנועות: ${r.added} חדשות${r.skipped ? `, ${r.skipped} כבר היו` : ''}`); render(); }
+      catch (ex) { if (ex.data && ex.data.preview) { close(); importModal(bankId, ex.data.preview); } else fail(ex); }
+    }
+  });
+}
+
+// ---------- מע"מ ומקדמות ----------
+async function pageVat(el) {
+  const def = qp('p') || prevMonth(thisMonth());
+  const [v, a, filings] = await Promise.all([api(C(`/vat/${def}`)), api(C(`/advance/${def}`)), api(C('/filings'))]);
+  const st = (f) => !f || f.status === 'open' ? '<span class="pill warn">טרם דווח</span>' : f.status === 'paid' ? '<span class="pill ok">שולם</span>' : '<span class="pill info">דווח' + (f.confirmation ? ` · אישור ${e(f.confirmation)}` : '') + '</span>';
+  el.innerHTML = `<div class="row between"><h1>מע"מ ומקדמות · ${e(company().name)}</h1>
+      <div class="row"><label class="small muted">חודש בתקופה</label><input type="month" id="per" value="${def}"></div></div>
+    <div class="card"><div class="row between"><h2>דוח מע"מ ${e(v.period.label)} ${st(v.filing)}</h2><span class="muted">להגשה ותשלום עד <b>${fmtDate(v.dueDate)}</b></span></div>
+      ${v.warnings.map(w => `<div class="alert warn">${e(w)}</div>`).join('')}
+      <div class="vatbox">
+        <div class="cell"><div class="l">עסקאות חייבות (לפני מע"מ)</div><div class="v">${money(v.taxableSales, { plain: true })}</div></div>
+        <div class="cell"><div class="l">מע"מ על עסקאות</div><div class="v">${money(v.outputVat, { plain: true })}</div></div>
+        <div class="cell"><div class="l">עסקאות פטורות / אפס</div><div class="v">${money(v.exemptSales, { plain: true })}</div></div>
+        <div class="cell"><div class="l">מע"מ תשומות ציוד</div><div class="v">${money(v.inputAssetsVat, { plain: true })}</div></div>
+        <div class="cell"><div class="l">מע"מ תשומות אחרות</div><div class="v">${money(v.inputVat, { plain: true })}</div></div>
+        <div class="cell main"><div class="l">${v.payable >= 0 ? 'סה"כ לתשלום' : 'סה"כ להחזר'}</div><div class="v">${money(Math.abs(v.payable), { plain: true })} ₪</div></div>
+      </div>
+      <p class="small muted">אלה בדיוק השדות בטופס הדיווח המקוון. נכנסים לאזור האישי באתר רשות המסים ← "דיווח ותשלום מע"מ", מעתיקים את המספרים, ומשלמים. אחר כך לוחצים כאן "סגור תקופה" ומקלידים את מספר האישור.</p>
+      <div class="row">${!v.filing || !v.filing.entry_id ? `<button class="primary" id="closev">✓ דיווחתי — סגור תקופה</button>` : `<button id="reopenv">פתח מחדש לתיקון</button>${v.filing.status !== 'paid' ? '<button id="paidv">סמן ששולם</button>' : ''}`}
+        <a class="btn" href="https://www.gov.il/he/service/vat-reporting-and-payment" target="_blank" rel="noopener">לאתר רשות המסים ↗</a></div></div>
+    <div class="card"><div class="row between"><h2>מקדמות מס הכנסה ${e(a.period.label)} ${st(a.filing)}</h2><span class="muted">עד <b>${fmtDate(a.dueDate)}</b></span></div>
+      ${a.warnings.map(w => `<div class="alert bad">${e(w)}</div>`).join('')}
+      <div class="vatbox"><div class="cell"><div class="l">מחזור עסקאות בתקופה</div><div class="v">${money(a.turnover, { plain: true })}</div></div>
+        <div class="cell"><div class="l">שיעור המקדמות</div><div class="v">${pct(a.rate)}</div></div>
+        <div class="cell main"><div class="l">מקדמה לתשלום</div><div class="v">${money(a.amount, { plain: true })} ₪</div></div></div>
+      <div class="row" style="margin-top:12px">${!a.filing || !a.filing.entry_id ? `<button class="primary" id="closea">✓ דיווחתי — רשום מקדמה</button>` : `<button id="reopena">פתח מחדש</button>${a.filing.status !== 'paid' ? '<button id="paida">סמן ששולם</button>' : ''}`}</div></div>
+    <div class="card"><h2>היסטוריית דיווחים</h2>${filings.length ? `<table><tr><th>סוג</th><th>תקופה</th><th>סכום</th><th>מצב</th><th>אישור</th><th>עד</th></tr>${filings.map(f => `<tr><td>${{ vat: 'מע"מ', advance: 'מקדמות', withholding: 'ניכויים 102', annual: 'שנתי' }[f.kind] || e(f.kind)}</td><td>${e(f.period)}</td><td>${money(f.amount)}</td><td>${st(f)}</td><td>${e(f.confirmation || '')}</td><td>${fmtDate(f.due_date)}</td></tr>`).join('')}</table>` : '<div class="empty">אין עדיין</div>'}</div>`;
+  $('#per').onchange = (ev) => { location.hash = `#/vat?p=${ev.target.value}`; };
+  const close = async (kind) => { const c = prompt('מספר אישור ההגשה מרשות המסים (לא חובה):', ''); if (c === null) return; try { await post(C(`/${kind}/${def}/close`), { confirmation: c }); toast('נרשם'); render(); } catch (ex) { fail(ex); } };
+  const reopen = async (kind) => { if (!confirm('לפתוח מחדש? רישום הסגירה יבוטל.')) return; await post(C('/filings/reopen'), { kind, period: v.period.key }); render(); };
+  const paid = async (kind) => { await post(C('/filings/status'), { kind, period: v.period.key, status: 'paid' }); render(); };
+  if ($('#closev')) $('#closev').onclick = () => close('vat');
+  if ($('#closea')) $('#closea').onclick = () => close('advance');
+  if ($('#reopenv')) $('#reopenv').onclick = () => reopen('vat');
+  if ($('#reopena')) $('#reopena').onclick = () => reopen('advance');
+  if ($('#paidv')) $('#paidv').onclick = () => paid('vat');
+  if ($('#paida')) $('#paida').onclick = () => paid('advance');
+}
+
+// ---------- שכר ----------
+async function pagePayroll(el) {
+  const period = qp('p') || prevMonth(thisMonth());
+  const [emps, run] = await Promise.all([api(C('/employees')), api(C(`/payroll/${period}`))]);
+  const t = run.totals;
+  el.innerHTML = `<div class="row between"><h1>שכר ועובדים · ${e(company().name)}</h1><button id="adde">+ עובד</button></div>
+    <div class="card"><h2>עובדים</h2>${emps.length ? `<table><tr><th>שם</th><th>ת.ז</th><th>תפקיד</th><th>ברוטו</th><th>נקודות זיכוי</th><th>פנסיה עובד/מעסיק/פיצויים</th><th>שווי רכב</th><th></th></tr>
+      ${emps.map(x => `<tr class="click" data-e="${x.id}"><td>${e(x.name)} ${x.active ? '' : '<span class="pill">לא פעיל</span>'}</td><td>${e(x.id_number || '')}</td><td>${e(x.position || '')}</td><td>${money(x.base_salary)}</td><td>${x.credit_points}</td><td>${x.pension_employee_pct}% / ${x.pension_employer_pct}% / ${x.severance_pct}%</td><td>${x.car_value ? money(x.car_value) : ''}</td><td><a>עריכה</a></td></tr>`).join('')}</table>`
+      : '<div class="empty">אין עובדים. הוסף עובד כדי להפיק תלושים ודוח 102.</div>'}</div>
+    <div class="card"><div class="row between"><h2>משכורות לחודש</h2><div class="row"><input type="month" id="per" value="${period}">
+      ${run.status === 'posted' ? '<span class="pill ok">נרשם בהנהלת החשבונות</span><button id="unpost">בטל רישום</button>' : `<button class="primary" id="prep">${run.status === 'none' ? 'חשב שכר' : 'חשב מחדש'}</button>${run.status === 'draft' ? '<button class="primary" id="postr">✓ אשר ורשום</button>' : ''}`}</div></div>
+      ${run.slips && run.slips.length ? `<div class="table-wrap"><table><tr><th>עובד</th><th>ברוטו</th><th>תוספות</th><th>מס הכנסה</th><th>ב"ל + בריאות</th><th>פנסיה עובד</th><th>ניכויים אחרים</th><th>נטו</th><th>עלות מעסיק</th><th></th></tr>
+        ${run.slips.map(s => `<tr data-s="${s.employee_id}"><td>${e(s.name)}</td><td>${money(s.data.gross)}</td>
+          <td>${run.status === 'draft' ? `<input class="ov-ex num" type="number" step="0.01" style="width:90px" value="${(s.data.overrides && s.data.overrides.extras) || ''}" placeholder="0">` : money(s.data.extras)}</td>
+          <td>${money(s.data.incomeTax)}</td><td>${money(s.data.niEmployee + s.data.healthEmployee)}</td><td>${money(s.data.pensionEmployee + s.data.studyEmployee)}</td>
+          <td>${run.status === 'draft' ? `<input class="ov-de num" type="number" step="0.01" style="width:90px" value="${(s.data.overrides && s.data.overrides.deductionsOther) || ''}" placeholder="0">` : money(s.data.deductionsOther)}</td>
+          <td><b>${money(s.data.net)}</b></td><td>${money(s.data.employerCost)}</td><td><button class="small" data-slip="${s.employee_id}">תלוש</button></td></tr>`).join('')}
+        <tr class="total"><td>סה"כ (${t.employees})</td><td>${money(t.gross)}</td><td></td><td>${money(t.incomeTax)}</td><td>${money(t.niEmployee + t.healthEmployee)}</td><td>${money(t.pensionEmployee + t.studyEmployee)}</td><td>${money(t.deductionsOther)}</td><td>${money(t.net)}</td><td>${money(t.employerCost)}</td><td></td></tr></table></div>
+        ${run.status === 'draft' ? '<p class="hint">שעות נוספות, בונוס או ניכוי חד-פעמי? הקלד בעמודות ולחץ "חשב מחדש".</p>' : ''}
+        <div class="card" style="margin-top:14px;background:#fafbfc"><h2>דוח 102 לחודש ${e(period)} — מה מדווחים ומשלמים עד ה־15 בחודש הבא</h2>
+          <div class="vatbox"><div class="cell"><div class="l">מספר עובדים</div><div class="v">${t.employees}</div></div><div class="cell"><div class="l">סה"כ שכר ברוטו</div><div class="v">${money(t.gross, { plain: true })}</div></div><div class="cell"><div class="l">מס הכנסה שנוכה</div><div class="v">${money(t.incomeTax, { plain: true })}</div></div>
+          <div class="cell"><div class="l">ביטוח לאומי + בריאות עובד</div><div class="v">${money(t.niEmployee + t.healthEmployee, { plain: true })}</div></div><div class="cell"><div class="l">ביטוח לאומי מעסיק</div><div class="v">${money(t.niEmployer, { plain: true })}</div></div><div class="cell main"><div class="l">סה"כ תשלום לרשויות</div><div class="v">${money(t.incomeTax + t.niTotal, { plain: true })} ₪</div></div></div>
+          <p class="small muted">להעברה לקופות הפנסיה: ${money(t.pensionEmployee + t.pensionEmployer + t.severance + t.studyEmployee + t.studyEmployer)} · נטו להעברה לעובדים: ${money(t.net)}</p></div>`
+      : '<div class="empty">לחץ "חשב שכר" כדי להכין את התלושים לחודש הזה.</div>'}</div>
+    <div class="alert info small">החישוב לפי מדרגות המס, נקודות הזיכוי ושיעורי הביטוח הלאומי של השנה (מסך הגדרות ← פרמטרי מס). מקרים מיוחדים — תיאום מס, עובד מעל גיל פרישה, תושב חוץ, שכר מינימום שעתי — מזינים דרך נקודות הזיכוי או בדיקה מול חשב שכר בחודש הראשון.</div>`;
+  $('#per').onchange = (ev) => { location.hash = `#/payroll?p=${ev.target.value}`; };
+  $('#adde').onclick = () => employeeModal({});
+  $$('tr[data-e]', el).forEach(tr => tr.onclick = () => employeeModal(emps.find(x => x.id == tr.dataset.e)));
+  const overrides = () => Object.fromEntries($$('tr[data-s]', el).map(tr => [tr.dataset.s, { extras: $('.ov-ex', tr) ? $('.ov-ex', tr).value : 0, deductionsOther: $('.ov-de', tr) ? $('.ov-de', tr).value : 0 }]));
+  if ($('#prep')) $('#prep').onclick = async () => { try { await post(C(`/payroll/${period}/prepare`), { overrides: overrides() }); render(); } catch (ex) { fail(ex); } };
+  if ($('#postr')) $('#postr').onclick = async () => { if (!confirm('לאשר ולרשום את השכר בהנהלת החשבונות?')) return; try { await post(C(`/payroll/${period}/prepare`), { overrides: overrides() }); await post(C(`/payroll/${period}/post`)); toast('השכר נרשם. נוסף דיווח 102 ללוח המועדים.'); render(); } catch (ex) { fail(ex); } };
+  if ($('#unpost')) $('#unpost').onclick = async () => { if (!confirm('לבטל את רישום השכר?')) return; await post(C(`/payroll/${period}/unpost`)); render(); };
+  $$('[data-slip]', el).forEach(b => b.onclick = () => payslipModal(run, run.slips.find(s => s.employee_id == b.dataset.slip)));
+}
+
+function employeeModal(x) {
+  modal(x.id ? `עריכת עובד · ${e(x.name)}` : 'עובד חדש', `<form class="form c3" id="ef">
+    <label class="f">שם מלא<input name="name" required value="${e(x.name)}"></label><label class="f">ת.ז<input name="id_number" value="${e(x.id_number)}"></label><label class="f">תפקיד<input name="position" value="${e(x.position)}"></label>
+    <label class="f">תחילת עבודה<input type="date" name="start_date" value="${e(x.start_date)}"></label><label class="f">סיום עבודה<input type="date" name="end_date" value="${e(x.end_date)}"></label>
+    <label class="f">שכר ברוטו חודשי (₪)<input name="base_salary" type="number" step="0.01" required value="${x.base_salary != null ? x.base_salary / 100 : ''}"></label>
+    <label class="f">נקודות זיכוי<input name="credit_points" type="number" step="0.25" value="${x.credit_points ?? 2.25}"></label>
+    <label class="f">שווי רכב חודשי (₪)<input name="car_value" type="number" step="0.01" value="${x.car_value ? x.car_value / 100 : ''}"></label>
+    <label class="f">פנסיה עובד %<input name="pension_employee_pct" type="number" step="0.01" value="${x.pension_employee_pct ?? 6}"></label>
+    <label class="f">פנסיה מעסיק %<input name="pension_employer_pct" type="number" step="0.01" value="${x.pension_employer_pct ?? 6.5}"></label>
+    <label class="f">פיצויים %<input name="severance_pct" type="number" step="0.01" value="${x.severance_pct ?? 6}"></label>
+    <label class="f">קרן השתלמות עובד %<input name="study_employee_pct" type="number" step="0.01" value="${x.study_employee_pct ?? 0}"></label>
+    <label class="f">קרן השתלמות מעסיק %<input name="study_employer_pct" type="number" step="0.01" value="${x.study_employer_pct ?? 0}"></label>
+    <label class="f">פרטי בנק להעברה<input name="bank_details" value="${e(x.bank_details)}"></label>
+    <label class="chk"><input type="checkbox" name="active" ${x.active !== 0 ? 'checked' : ''}> עובד פעיל</label>
+    <label class="f full">הערות<input name="notes" value="${e(x.notes)}"></label></form>
+    <p class="hint">נקודות זיכוי: תושב 2.25, אישה 2.75, ועוד לפי ילדים / חייל משוחרר / תואר — לפי טופס 101 שהעובד מילא.</p>
+    <div class="actions"><button class="primary" id="s">שמור</button><button data-close>ביטול</button></div>`, {
+    wide: true, onOpen: (m, close) => $('#s', m).onclick = async () => {
+      const f = $('#ef', m); if (!f.reportValidity()) return; const d = formData(f); d.active = !!f.active.checked;
+      try { if (x.id) await put(C(`/employees/${x.id}`), d); else await post(C('/employees'), d); close(); render(); } catch (ex) { fail(ex); }
+    }
+  });
+}
+
+function payslipModal(run, s) {
+  const d = s.data; const co = company();
+  const row = (l, v) => `<tr><td>${l}</td><td>${money(v)}</td></tr>`;
+  modal('תלוש שכר', `<div class="doc-print"><div class="hd"><div><div class="title">תלוש שכר ${e(run.period)}</div><div>${e(s.name)} · ת.ז ${e(s.id_number || '')}</div><div class="muted">${e(s.position || '')}${s.start_date ? ' · תחילת עבודה ' + fmtDate(s.start_date) : ''}</div></div>
+    <div style="text-align:left"><b>${e(co.name)}</b><br>${co.vat_id ? 'ח.פ ' + e(co.vat_id) : ''}${co.deductions_file ? '<br>תיק ניכויים ' + e(co.deductions_file) : ''}</div></div>
+    <div class="grid c2"><div><h3>תשלומים</h3><table>${row('שכר בסיס', d.base)}${d.extras ? row('תוספות', d.extras) : ''}<tr class="total"><td>ברוטו</td><td>${money(d.gross)}</td></tr>${d.carValue ? row('שווי רכב (לצורכי מס)', d.carValue) : ''}</table></div>
+    <div><h3>ניכויים</h3><table>${row('מס הכנסה', d.incomeTax)}${row('ביטוח לאומי', d.niEmployee)}${row('ביטוח בריאות', d.healthEmployee)}${row('פנסיה עובד', d.pensionEmployee)}${d.studyEmployee ? row('קרן השתלמות', d.studyEmployee) : ''}${d.deductionsOther ? row('ניכויים אחרים', d.deductionsOther) : ''}<tr class="total"><td>סה"כ ניכויים</td><td>${money(d.totalDeductions)}</td></tr></table></div></div>
+    <div class="tot"><div class="grand"><span>נטו לתשלום</span>${money(d.net)}</div></div>
+    <h3 style="margin-top:18px">הפרשות מעסיק ונתונים</h3><table class="small">${row('פנסיה מעסיק', d.pensionEmployer)}${row('פיצויים', d.severance)}${d.studyEmployer ? row('קרן השתלמות מעסיק', d.studyEmployer) : ''}${row('ביטוח לאומי מעסיק', d.niEmployer)}${row('הכנסה חייבת', d.taxable)}
+      <tr><td>נקודות זיכוי</td><td class="num">${d.creditPointsCount} (${money(d.creditPoints)})</td></tr>${row('זיכוי פנסיה', d.pensionCredit)}</table></div>
+    <div class="actions no-print"><button class="primary" onclick="window.print()">🖨 הדפסה / PDF</button><button data-close>סגור</button></div>`, { wide: true });
+}
+
+// ---------- דוחות ----------
+async function pageReports(el) {
+  const tab = qp('t') || 'pl';
+  const y = today().slice(0, 4);
+  const from = qp('from') || `${y}-01-01`, to = qp('to') || today();
+  const tabs = [['pl', 'רווח והפסד'], ['trial', 'מאזן בוחן'], ['ledger', 'כרטסת חשבון'], ['open', 'לקוחות וספקים פתוחים'], ['cpa', 'ייצוא לרואה החשבון']];
+  el.innerHTML = `<h1>דוחות · ${e(company().name)}</h1><div class="tabs">${tabs.map(([k, l]) => `<a class="${tab === k ? 'active' : ''}" href="#/reports?t=${k}&from=${from}&to=${to}">${l}</a>`).join('')}</div>
+    <div class="row no-print" style="margin-bottom:12px">${tab !== 'open' ? `<label class="small muted">מתאריך</label><input type="date" id="from" value="${from}"><label class="small muted">עד</label><input type="date" id="to" value="${to}">` : ''}
+    ${tab === 'ledger' ? `<select id="acc" style="min-width:280px">${accountOptions(qp('a'))}</select>` : ''}<button id="go">הצג</button><span class="spacer"></span><button id="csv">⬇ אקסל (CSV)</button><button onclick="window.print()">🖨 הדפסה</button></div><div id="rep"></div>`;
+  const go = () => location.hash = `#/reports?t=${tab}&from=${$('#from') ? $('#from').value : from}&to=${$('#to') ? $('#to').value : to}${$('#acc') ? '&a=' + $('#acc').value : ''}`;
+  $('#go').onclick = go;
+  const rep = $('#rep'); let csv = [];
+  if (tab === 'pl') {
+    const p = await api(C(`/reports/pl?from=${from}&to=${to}`));
+    const order = ['income', 'cogs', 'expense', 'finance', 'other'];
+    const groups = p.groups.sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type));
+    rep.innerHTML = `<div class="card"><table>${groups.map(g => `<tr class="group"><td>${e(g.name)}</td><td>${money(g.total)}</td></tr>${g.accounts.map(a => `<tr class="click" data-a="${a.id}"><td style="padding-inline-start:28px">${e(a.code)} · ${e(a.name)}</td><td>${money(a.amount)}</td></tr>`).join('')}`).join('')}
+      <tr class="total"><td>הכנסות</td><td>${money(p.income)}</td></tr><tr class="total"><td>רווח גולמי</td><td>${money(p.gross)}</td></tr><tr class="total"><td>רווח תפעולי</td><td>${money(p.operating)}</td></tr><tr class="total"><td>רווח (הפסד) לפני מס</td><td>${money(p.profit)}</td></tr></table></div>`;
+    csv = [['קבוצה', 'חשבון', 'סכום'], ...groups.flatMap(g => g.accounts.map(a => [g.name, `${a.code} ${a.name}`, a.amount / 100])), ['', 'רווח לפני מס', p.profit / 100]];
+  } else if (tab === 'trial') {
+    const rows = await api(C(`/reports/trial?from=${from}&to=${to}`));
+    const td = rows.reduce((s, r) => s + r.debit, 0), tc = rows.reduce((s, r) => s + r.credit, 0);
+    rep.innerHTML = `<div class="card"><div class="table-wrap"><table><tr><th>קוד</th><th>חשבון</th><th>קבוצה</th><th>חובה</th><th>זכות</th><th>יתרה</th></tr>${rows.map(r => `<tr class="click" data-a="${r.id}"><td>${e(r.code)}</td><td>${e(r.name)}</td><td class="small muted">${e(r.group_name || '')}</td><td>${money(r.debit)}</td><td>${money(r.credit)}</td><td>${money(r.balance)}</td></tr>`).join('')}
+      <tr class="total"><td></td><td>סה"כ</td><td></td><td>${money(td)}</td><td>${money(tc)}</td><td>${money(td - tc)}</td></tr></table></div></div>`;
+    csv = [['קוד', 'חשבון', 'קבוצה', 'חובה', 'זכות', 'יתרה'], ...rows.map(r => [r.code, r.name, r.group_name, r.debit / 100, r.credit / 100, r.balance / 100])];
+  } else if (tab === 'ledger') {
+    const a = qp('a');
+    if (!a) rep.innerHTML = '<div class="card empty">בחר חשבון</div>';
+    else {
+      const r = await api(C(`/reports/ledger/${a}?from=${from}&to=${to}`));
+      rep.innerHTML = `<div class="card"><h2>${e(r.account.code)} · ${e(r.account.name)}</h2><div class="table-wrap"><table><tr><th>תאריך</th><th>אסמכתא</th><th>פרטים</th><th>חובה</th><th>זכות</th><th>יתרה</th></tr>
+        <tr class="group"><td colspan="5">יתרת פתיחה</td><td>${money(r.opening)}</td></tr>${r.rows.map(x => `<tr class="click" data-en="${x.entry_id}"><td>${fmtDate(x.date)}</td><td>${e(x.ref || '')}</td><td>${e(x.description || '')}${x.memo ? ` <span class="hint">${e(x.memo)}</span>` : ''}</td><td>${x.debit ? money(x.debit) : ''}</td><td>${x.credit ? money(x.credit) : ''}</td><td>${money(x.balance)}</td></tr>`).join('')}
+        <tr class="total"><td colspan="5">יתרת סגירה</td><td>${money(r.closing)}</td></tr></table></div></div>`;
+      csv = [['תאריך', 'אסמכתא', 'פרטים', 'חובה', 'זכות', 'יתרה'], ...r.rows.map(x => [x.date, x.ref, x.description, x.debit / 100, x.credit / 100, x.balance / 100])];
+    }
+  } else if (tab === 'cpa') {
+    rep.innerHTML = `<div class="card"><h2>חבילה לרואה החשבון (לביקורת ולדוח השנתי)</h2>
+      <p>בחר טווח תאריכים למעלה (בדרך כלל שנה שלמה) והורד:</p>
+      <div class="row"><a class="btn primary" href="${C(`/export/bkmv?from=${from}&to=${to}`)}">⬇ קובץ מבנה אחיד (BKMVDATA + INI)</a>
+      <a class="btn" href="${C(`/export/journal?from=${from}&to=${to}`)}">⬇ כל פקודות היומן (אקסל)</a></div>
+      <p class="small muted" style="margin-top:12px">קובץ המבנה האחיד הוא הפורמט שכל תוכנת הנהלת חשבונות יודעת לקלוט — רואה החשבון טוען אותו לתוכנה שלו ומקבל את כל הספרים. הוסף גם את מאזן הבוחן ואת רווח והפסד מהלשוניות הקודמות.</p>
+      <div class="alert warn small">תוכנה שפיתחת לעצמך לא רשומה ברשות המסים, ולכן בקובץ אין מספר רישום תוכנה. אם התוכנה של רואה החשבון מסרבת לקלוט אותו, שלח את קובץ פקודות היומן באקסל.</div></div>`;
+    $('#csv').style.display = 'none';
+  } else {
+    const [s, p] = await Promise.all([api(C('/reports/open?side=sale')), api(C('/reports/open?side=purchase'))]);
+    const t = (list) => list.length ? `<table><tr><th>שם</th><th>מסמכים</th><th>הוותיק ביותר</th><th>יתרה פתוחה</th></tr>${list.map(o => `<tr><td>${e(o.contact_name)}</td><td>${o.docs}</td><td>${fmtDate(o.oldest)}</td><td>${money(o.open)}</td></tr>`).join('')}</table>` : '<div class="empty">אין</div>';
+    rep.innerHTML = `<div class="grid c2"><div class="card"><h2>לקוחות שחייבים לנו</h2>${t(s)}</div><div class="card"><h2>ספקים שאנחנו חייבים</h2>${t(p)}</div></div>`;
+    csv = [['סוג', 'שם', 'יתרה'], ...s.map(o => ['לקוח', o.contact_name, o.open / 100]), ...p.map(o => ['ספק', o.contact_name, o.open / 100])];
+  }
+  $$('[data-a]', rep).forEach(tr => tr.onclick = () => location.hash = `#/reports?t=ledger&from=${from}&to=${to}&a=${tr.dataset.a}`);
+  $$('[data-en]', rep).forEach(tr => tr.onclick = () => viewEntry(tr.dataset.en));
+  $('#csv').onclick = () => downloadCsv(csv, `${company().name}-${tab}-${from}-${to}.csv`);
+}
+
+function downloadCsv(rows, name) {
+  const s = '﻿' + rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([s], { type: 'text/csv;charset=utf-8' })); a.download = name; a.click();
+}
+
+// ---------- פקודות יומן ----------
+async function pageJournal(el) {
+  const q = qp('q') || '';
+  const list = await api(C(`/entries?q=${encodeURIComponent(q)}&limit=300`));
+  const SRC = { manual: 'ידני', document: 'מסמך', bank: 'בנק', payroll: 'שכר', vat: 'מע"מ', advance: 'מקדמות', import: 'מיובא', opening: 'פתיחה' };
+  el.innerHTML = `<div class="row between"><h1>פקודות יומן · ${e(company().name)}</h1><button class="primary" id="newe">+ פקודה ידנית</button></div>
+    <div class="card"><div class="row" style="margin-bottom:10px"><input id="q" value="${e(q)}" placeholder="חיפוש" style="width:260px"><button id="qs">חפש</button></div>
+    ${list.length ? `<div class="table-wrap"><table><tr><th>תאריך</th><th>אסמכתא</th><th>פרטים</th><th>מקור</th><th>סכום</th></tr>${list.map(x => `<tr class="click" data-en="${x.id}"><td>${fmtDate(x.date)}</td><td>${e(x.ref || '')}</td><td>${e(x.description || '')}</td><td><span class="pill">${SRC[x.source] || e(x.source)}</span></td><td>${money(x.amount)}</td></tr>`).join('')}</table></div>` : '<div class="empty">אין פקודות</div>'}</div>`;
+  $$('[data-en]', el).forEach(tr => tr.onclick = () => viewEntry(tr.dataset.en));
+  $('#qs').onclick = () => location.hash = `#/journal?q=${encodeURIComponent($('#q').value)}`;
+  $('#newe').onclick = manualEntryModal;
+}
+
+async function viewEntry(id) {
+  const x = await api(C(`/entries/${id}`));
+  modal(`פקודה ${x.id} · ${fmtDate(x.date)}`, `<p>${e(x.description || '')} ${x.ref ? `<span class="muted">(${e(x.ref)})</span>` : ''}</p>
+    <table><tr><th>חשבון</th><th>חובה</th><th>זכות</th><th>הערה</th></tr>${x.lines.map(l => `<tr><td>${e(l.code)} · ${e(l.account_name)}</td><td>${l.debit ? money(l.debit) : ''}</td><td>${l.credit ? money(l.credit) : ''}</td><td class="small">${e(l.memo || '')}</td></tr>`).join('')}</table>
+    <div class="actions">${['manual', 'import', 'opening'].includes(x.source) ? '<button class="danger" id="del">מחק פקודה</button>' : '<span class="hint">פקודה אוטומטית — מבטלים אותה מהמקום שיצר אותה.</span>'}<button data-close>סגור</button></div>`, {
+    onOpen: (m, close) => { if ($('#del', m)) $('#del', m).onclick = async () => { if (!confirm('למחוק?')) return; await del(C(`/entries/${id}`)); close(); render(); }; }
+  });
+}
+
+function manualEntryModal() {
+  modal('פקודת יומן ידנית', `<form id="mf"><div class="form c3"><label class="f">תאריך<input type="date" name="date" value="${today()}" required></label><label class="f">אסמכתא<input name="ref"></label><label class="f">פרטים<input name="description" required></label></div>
+    <table class="lines" style="margin-top:12px"><tr><th style="width:50%">חשבון</th><th>חובה</th><th>זכות</th><th>הערה</th></tr><tbody id="ml"></tbody></table>
+    <button type="button" class="small" id="addl">+ שורה</button> <span id="bal" class="small"></span></form>
+    <div class="hint">דוגמאות: יתרת פתיחה בבנק (חובה בנק, זכות "יתרות פתיחה"), הלוואת בעלים, פחת שנתי.</div>
+    <div class="actions"><button class="primary" id="s">רשום</button><button data-close>ביטול</button></div>`, {
+    wide: true, onOpen: (m, close) => {
+      const add = () => { const tr = document.createElement('tr'); tr.innerHTML = `<td><select class="a">${accountOptions()}</select></td><td><input class="d num" type="number" step="0.01"></td><td><input class="c num" type="number" step="0.01"></td><td><input class="mm"></td>`; $('#ml', m).appendChild(tr); $$('input', tr).forEach(i => i.oninput = bal); };
+      const bal = () => { let d = 0, c = 0; $$('#ml tr', m).forEach(tr => { d += Number($('.d', tr).value || 0); c += Number($('.c', tr).value || 0); }); $('#bal', m).innerHTML = Math.abs(d - c) < 0.005 ? `<span class="pos">מאוזן ✓ (${d.toLocaleString('he-IL')})</span>` : `<span class="neg">הפרש ${(d - c).toLocaleString('he-IL')}</span>`; };
+      add(); add(); $('#addl', m).onclick = add;
+      $('#s', m).onclick = async () => {
+        const f = $('#mf', m); if (!f.reportValidity()) return; const d = formData(f);
+        d.lines = $$('#ml tr', m).map(tr => ({ account_id: $('.a', tr).value, debit: $('.d', tr).value, credit: $('.c', tr).value, memo: $('.mm', tr).value })).filter(l => l.account_id && (l.debit || l.credit));
+        try { await post(C('/entries'), d); close(); toast('נרשם'); render(); } catch (ex) { fail(ex); }
+      };
+    }
+  });
+}
+
+// ---------- הגדרות ----------
+const ROLE_LABELS = { cash: 'קופה', bank: 'בנק', customers: 'לקוחות', checks: 'המחאות לגבייה', vat_in: 'מע"מ תשומות', vat_in_assets: 'מע"מ תשומות ציוד', advances_paid: 'מקדמות ששולמו',
+  wht_received: 'ניכוי במקור מלקוחות', fixed_assets: 'רכוש קבוע', depreciation_acc: 'פחת נצבר', suppliers: 'ספקים', vat_out: 'מע"מ עסקאות', vat_payable: 'מע"מ לתשלום',
+  advances_payable: 'מקדמות לתשלום', tax_withheld: 'מס הכנסה ניכויים', ni_payable: 'ביטוח לאומי', pension_payable: 'קופות גמל', salary_payable: 'שכר לשלם', credit_card: 'כרטיס אשראי',
+  loans: 'הלוואות', shareholders: 'בעלי מניות', share_capital: 'הון מניות', retained: 'עודפים', opening: 'יתרות פתיחה', sales: 'הכנסות חייבות', sales_exempt: 'הכנסות פטורות',
+  purchases: 'קניות', salaries: 'משכורות', ni_employer: 'ב"ל מעסיק', pension_employer: 'פנסיה מעסיק', severance: 'פיצויים', study_employer: 'השתלמות מעסיק', depreciation: 'פחת',
+  bank_fees: 'עמלות בנק', nondeductible: 'לא מוכרות', suspense: 'לבירור' };
+const TYPE_LABELS = { asset: 'נכס', liability: 'התחייבות', equity: 'הון', income: 'הכנסה', cogs: 'עלות מכר', expense: 'הוצאה', finance: 'מימון', other: 'אחר' };
+
+async function pageSettings(el) {
+  const tab = qp('t') || 'company';
+  const tabs = [['company', 'פרטי החברה'], ['accounts', 'חשבונות'], ['rules', 'כללי שיוך'], ['import', 'ייבוא ממנהל החשבונות'], ['numbering', 'מספור מסמכים'], ['tax', 'פרמטרי מס'], ['system', 'גיבוי ואבטחה']];
+  el.innerHTML = `<h1>הגדרות · ${e(company().name)}</h1><div class="tabs">${tabs.map(([k, l]) => `<a class="${tab === k ? 'active' : ''}" href="#/settings?t=${k}">${l}</a>`).join('')}</div><div id="st"></div>`;
+  const st = $('#st');
+  if (tab === 'company') {
+    st.innerHTML = `<div class="card">${companyForm(company())}<div class="actions"><button class="primary" id="s">שמור</button></div></div>`;
+    $('#s').onclick = async () => { const f = $('#cf'); if (!f.reportValidity()) return; const d = formData(f); d.active = f.active.checked ? 1 : 0; try { await put(`/api/companies/${state.cid}`, d); await loadCompanies(); toast('נשמר'); render(); } catch (ex) { fail(ex); } };
+  } else if (tab === 'accounts') {
+    await loadAccounts();
+    st.innerHTML = `<div class="card"><div class="row between"><p class="muted small">"תפקיד" אומר לתוכנה איזה חשבון משמש למע"מ, לקוחות, שכר וכו'. אחרי ייבוא ממנהל החשבונות, ודא שלכל תפקיד חשוב יש חשבון. "סוג" קובע אם החשבון נכנס לרווח והפסד.</p><button class="primary" id="adda">+ חשבון</button></div>
+      <div class="table-wrap"><table><tr><th>קוד</th><th>שם</th><th>סוג</th><th>קבוצה</th><th>תפקיד</th><th>חייב במע"מ</th><th></th></tr>${state.accounts.map(a => `<tr data-id="${a.id}"><td><input class="code" value="${e(a.code)}" style="width:80px"></td><td><input class="name" value="${e(a.name)}"></td>
+        <td><select class="type">${Object.entries(TYPE_LABELS).map(([k, l]) => `<option value="${k}" ${a.type === k ? 'selected' : ''}>${l}</option>`).join('')}</select></td><td><input class="group" value="${e(a.group_name || '')}" style="width:130px"></td>
+        <td><select class="role"><option value="">—</option>${Object.entries(ROLE_LABELS).map(([k, l]) => `<option value="${k}" ${a.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+        <td>${a.type === 'income' ? `<input type="checkbox" class="taxable" ${a.taxable ? 'checked' : ''}>` : ''}</td><td><button class="small" data-save>שמור</button></td></tr>`).join('')}</table></div></div>`;
+    $$('[data-save]', st).forEach(b => b.onclick = async () => {
+      const tr = b.closest('tr'); const a = state.accounts.find(x => x.id == tr.dataset.id);
+      try { await put(C(`/accounts/${a.id}`), { code: $('.code', tr).value, name: $('.name', tr).value, type: $('.type', tr).value, group_name: $('.group', tr).value, role: $('.role', tr).value || null, taxable: $('.taxable', tr) ? $('.taxable', tr).checked : a.taxable, active: 1 }); toast('נשמר'); await loadAccounts(); } catch (ex) { fail(ex); }
+    });
+    $('#adda').onclick = () => modal('חשבון חדש', `<form class="form" id="af"><label class="f">קוד<input name="code" required></label><label class="f">שם<input name="name" required></label>
+      <label class="f">סוג<select name="type">${Object.entries(TYPE_LABELS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label><label class="f">קבוצה<input name="group_name"></label></form>
+      <div class="actions"><button class="primary" id="s">שמור</button><button data-close>ביטול</button></div>`, { onOpen: (m, close) => $('#s', m).onclick = async () => { const f = $('#af', m); if (!f.reportValidity()) return; try { await post(C('/accounts'), formData(f)); await loadAccounts(); close(); render(); } catch (ex) { fail(ex); } } });
+  } else if (tab === 'rules') {
+    const rules = await api(C('/rules'));
+    st.innerHTML = `<div class="card"><p class="muted small">כלל = "כל תנועת בנק שהתיאור שלה כולל X — שייך לחשבון Y". נוצרים כשמסמנים "זכור" במסך הבנק, או כאן.</p>
+      <form class="row" id="rf"><input name="pattern" placeholder="טקסט בתיאור (למשל: פז, סלקום, ארנונה)" required><select name="account_id" required>${accountOptions()}</select>
+      <select name="vat_pct"><option value="0">בלי מע"מ</option><option value="100">כולל מע"מ מלא</option><option value="66.67">מע"מ 2/3</option></select><button class="primary">+ הוסף</button></form>
+      <table style="margin-top:12px"><tr><th>טקסט</th><th>חשבון</th><th>מע"מ</th><th>שימושים</th><th></th></tr>${rules.map(r => `<tr><td>${e(r.pattern)}</td><td>${e(r.code)} · ${e(r.account_name)}</td><td>${r.vat_pct ? r.vat_pct + '%' : '—'}</td><td>${r.times_used}</td><td><button class="small danger" data-del="${r.id}">מחק</button></td></tr>`).join('')}</table></div>`;
+    $('#rf').onsubmit = async (ev) => { ev.preventDefault(); await post(C('/rules'), formData(ev.target)); render(); };
+    $$('[data-del]', st).forEach(b => b.onclick = async () => { await del(C(`/rules/${b.dataset.del}`)); render(); });
+  } else if (tab === 'import') {
+    st.innerHTML = `<div class="card"><h2>ייבוא כל הנתונים ממנהל החשבונות (קובץ מבנה אחיד)</h2>
+      <p>כל תוכנת הנהלת חשבונות רשומה (חשבשבת, פריוריטי, רווחית…) מפיקה קובץ בשם <b>BKMVDATA.TXT</b>. בחשבשבת: "דוחות ← קבצים במבנה אחיד". מבקשים אותו מהמשרד של רואה החשבון — זו זכותך, אלה הספרים שלך.</p>
+      <form id="kf" class="form"><label class="f full">קובץ BKMVDATA.TXT<input type="file" name="file" required></label>
+      <label class="f">מה לייבא<select name="mode"><option value="opening">רק יתרות פתיחה לתאריך (מומלץ — מתחילים נקי)</option><option value="full">את כל התנועות ההיסטוריות</option></select></label>
+      <label class="f">יתרות נכון לתאריך<input type="date" name="cutoff" value="${Number(today().slice(0, 4)) - 1}-12-31"></label></form>
+      <div id="kprev"></div><div class="actions"><button id="kp">בדוק את הקובץ</button><button class="primary" id="kgo" disabled>ייבא</button></div>
+      <div class="alert info small" style="margin-top:14px">אחרי הייבוא: עבור ללשונית "חשבונות" וודא שלחשבונות המע"מ, הלקוחות, הספקים והבנק יש "תפקיד" נכון, ושה"סוג" של חשבונות ההכנסות וההוצאות נכון — כך הדוחות יהיו מדויקים.</div></div>`;
+    $('#kp').onclick = async () => {
+      const f = $('#kf'); if (!f.reportValidity()) return; const fd = new FormData(); fd.append('file', f.file.files[0]);
+      try { const r = await api('/api/import/bkmv-preview', { method: 'POST', body: fd });
+        $('#kprev').innerHTML = `<div class="alert ok">ח.פ בקובץ: <b>${e(r.vatId || '?')}</b> · ${r.accounts} חשבונות · ${r.entries} פקודות (${r.moves} שורות) · מ־${fmtDate(r.from)} עד ${fmtDate(r.to)}${company().vat_id && r.vatId && !r.vatId.includes(company().vat_id) ? `<br><b class="neg">שים לב: הח.פ בקובץ שונה מהח.פ של החברה שבחרת!</b>` : ''}</div>`;
+        $('#kgo').disabled = false; } catch (ex) { fail(ex); }
+    };
+    $('#kgo').onclick = async () => {
+      const f = $('#kf'); const fd = new FormData(); fd.append('file', f.file.files[0]); fd.append('mode', f.mode.value); fd.append('cutoff', f.cutoff.value);
+      $('#kgo').disabled = true; $('#kgo').textContent = 'מייבא…';
+      try { const r = await api(C('/import/bkmv'), { method: 'POST', body: fd }); await loadAccounts(); toast(`יובאו ${r.accountsCreated} חשבונות ו־${r.entries} פקודות`); location.hash = '#/settings?t=accounts'; } catch (ex) { fail(ex); $('#kgo').disabled = false; $('#kgo').textContent = 'ייבא'; }
+    };
+  } else if (tab === 'numbering') {
+    const kinds = ['sale_invoice', 'sale_invoice_receipt', 'sale_receipt', 'sale_credit'];
+    const nums = await Promise.all(kinds.map(k => api(C(`/documents/next-number/${k}`))));
+    st.innerHTML = `<div class="card"><p class="muted small">כשעוברים מתוכנה אחרת, ממשיכים את המספור מהמספר הבא. כך אין כפילויות ולא חורים במספור.</p>
+      <table>${kinds.map((k, i) => `<tr><td>${KIND_LABEL[k]}</td><td><input type="number" class="nx" data-k="${k}" value="${nums[i].next}" style="width:120px"></td></tr>`).join('')}</table><div class="actions"><button class="primary" id="s">שמור</button></div></div>`;
+    $('#s').onclick = async () => { for (const i of $$('.nx', st)) await post(C('/documents/sequence'), { kind: i.dataset.k, next: i.value }); toast('נשמר'); };
+  } else if (tab === 'tax') {
+    const year = Number(qp('y') || today().slice(0, 4));
+    const p = await api(`/api/taxparams/${year}`);
+    st.innerHTML = `<div class="card"><div class="row"><label>שנה</label><input type="number" id="ty" value="${year}" style="width:100px"><button id="tg">הצג</button></div>
+      <p class="muted small">ערכי 2026 לפי לוח העזר של רשות המסים (אחרי ריווח המדרגות) ושיעורי הביטוח הלאומי מ־1.1.2026. בתחילת כל שנה מעדכנים כאן לפי לוח העזר החדש. מדרגות: [תקרה חודשית, אחוז].</p>
+      <textarea id="tj" rows="22" style="width:100%;direction:ltr;font-family:monospace;font-size:13px">${e(JSON.stringify(p, (k, v) => v === Infinity ? 'Infinity' : v, 2))}</textarea>
+      <div class="actions"><button class="primary" id="s">שמור לשנת ${year}</button></div></div>`;
+    $('#tg').onclick = () => location.hash = `#/settings?t=tax&y=${$('#ty').value}`;
+    $('#s').onclick = async () => { try { await put(`/api/taxparams/${year}`, JSON.parse($('#tj').value)); toast('נשמר'); } catch (ex) { fail(ex); } };
+  } else {
+    const log = await api('/api/audit');
+    st.innerHTML = `<div class="grid c2"><div class="card"><h2>גיבוי</h2><p>כל הנתונים נמצאים בקובץ אחד. הורד גיבוי פעם בשבוע ושמור אותו בדרייב.</p><a class="btn primary" href="/api/backup">⬇ הורד גיבוי עכשיו</a></div>
+      <div class="card"><h2>החלפת סיסמה</h2><form id="pw" class="row"><input type="password" name="password" placeholder="סיסמה חדשה" minlength="6" required><button class="primary">החלף</button></form></div></div>
+      <div class="card"><h2>יומן פעולות</h2><div class="table-wrap" style="max-height:400px"><table><tr><th>מתי</th><th>חברה</th><th>פעולה</th><th>פרטים</th></tr>${log.map(l => `<tr><td class="small">${e(l.at)}</td><td>${e(l.company || '')}</td><td>${e(l.action)}</td><td class="small" style="direction:ltr">${e(l.details || '')}</td></tr>`).join('')}</table></div></div>`;
+    $('#pw').onsubmit = async (ev) => { ev.preventDefault(); try { await post('/api/password', formData(ev.target)); toast('הסיסמה הוחלפה'); ev.target.reset(); } catch (ex) { fail(ex); } };
+  }
+}
+
+boot().catch(fail);

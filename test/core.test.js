@@ -1,0 +1,181 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const XLSX = require('xlsx');
+const DB = require('../src/db');
+const L = require('../src/ledger');
+const D = require('../src/documents');
+const T = require('../src/tax');
+const P = require('../src/payroll');
+const B = require('../src/bank');
+const taxparams = require('../src/taxparams');
+
+function setup() {
+  const db = DB.open(':memory:');
+  const cid = L.createCompany(db, { name: 'חברת בדיקה', vat_id: '123456782', vat_period: 'bimonthly', advance_rate: 3.1, start_date: '2026-01-01' });
+  return { db, cid };
+}
+
+test('חשבונית מכירה וחשבונית ספק נרשמות מאוזנות ודוח מע"מ נכון', () => {
+  const { db, cid } = setup();
+  const s = D.createDocument(db, cid, { kind: 'sale_invoice', date: '2026-09-10', contact_name: 'פסגות הרבי', net: 35000 });
+  assert.ok(s.warnings.length === 1, 'אזהרת מספר הקצאה מעל 5,000');
+  D.createDocument(db, cid, { kind: 'purchase_invoice', date: '2026-10-05', contact_name: 'ספק חומרים', total: 11800 });
+  // דלק: 2/3 מהמע"מ מותר
+  const fuel = L.accountByCode(db, cid, '7040');
+  D.createDocument(db, cid, { kind: 'purchase_invoice', date: '2026-10-06', contact_name: 'פז', total: 1180, account_id: fuel.id, vat_deductible_pct: 66.67 });
+  const tb = L.trialBalance(db, cid);
+  assert.strictEqual(tb.reduce((s, r) => s + r.balance, 0), 0, 'מאזן בוחן מאוזן');
+  const rep = T.vatReport(db, cid, '2026-10');
+  assert.strictEqual(rep.period.label, '09-10/2026');
+  assert.strictEqual(rep.taxableSales, 3500000);
+  assert.strictEqual(rep.outputVat, 630000);
+  assert.strictEqual(rep.inputVat, 180000 + Math.round(18000 * 0.6667));
+  assert.strictEqual(rep.payable, 630000 - rep.inputVat);
+  assert.strictEqual(rep.dueDate, '2026-11-19');
+  T.closeVat(db, cid, '2026-10', { confirmation: '123' });
+  const pay = L.balanceOf(db, L.accountByRole(db, cid, 'vat_payable').id);
+  assert.strictEqual(pay, -rep.payable, 'יתרת מע"מ לתשלום');
+  assert.strictEqual(L.balanceOf(db, L.accountByRole(db, cid, 'vat_out').id), 0);
+  assert.throws(() => T.closeVat(db, cid, '2026-10'));
+  const adv = T.advanceReport(db, cid, '2026-10');
+  assert.strictEqual(adv.amount, Math.round(3500000 * 0.031));
+});
+
+test('רווח והפסד', () => {
+  const { db, cid } = setup();
+  D.createDocument(db, cid, { kind: 'sale_invoice', date: '2026-03-01', contact_name: 'לקוח', net: 1000 });
+  D.createDocument(db, cid, { kind: 'purchase_invoice', date: '2026-03-02', contact_name: 'ספק', net: 400 });
+  const pl = L.profitAndLoss(db, cid, '2026-01-01', '2026-12-31');
+  assert.strictEqual(pl.income, 100000);
+  assert.strictEqual(pl.cogs, 40000);
+  assert.strictEqual(pl.profit, 60000);
+});
+
+test('חישוב תלוש שכר 2026', () => {
+  const { db } = setup();
+  const params = taxparams.get(db, 2026);
+  const emp = { base_salary: 1000000, credit_points: 2.25, pension_employee_pct: 6, pension_employer_pct: 6.5, severance_pct: 6, study_employee_pct: 0, study_employer_pct: 0, car_value: 0 };
+  const c = P.calcPayslip(params, emp);
+  // מס: 7,010×10% + 2,990×14% = 1,119.60 פחות 2.25×242=544.50 פחות זיכוי פנסיה 35%×600=210
+  assert.strictEqual(c.taxBefore, 111960);
+  assert.strictEqual(c.incomeTax, 111960 - 54450 - 21000);
+  // ביטוח לאומי: 7,703 בשיעור מופחת, 2,297 בשיעור מלא
+  assert.strictEqual(c.niEmployee, Math.round(770300 * 0.0104) + Math.round(229700 * 0.07));
+  assert.strictEqual(c.healthEmployee, Math.round(770300 * 0.0323) + Math.round(229700 * 0.0517));
+  assert.strictEqual(c.net, 1000000 - c.incomeTax - c.niEmployee - c.healthEmployee - 60000);
+  // שכר גבוה: מדרגת 20% עד 19,000 ב־2026
+  const hi = P.calcPayslip(params, { ...emp, base_salary: 2000000 });
+  const expected = Math.round((701 + 3050 * 0.14 + 8940 * 0.2 + 1000 * 0.31) * 100);
+  assert.strictEqual(hi.taxBefore, expected);
+});
+
+test('הרצת שכר ורישום', () => {
+  const { db, cid } = setup();
+  db.prepare(`INSERT INTO employees(company_id, name, base_salary, credit_points) VALUES (?, 'עובד א', 1200000, 2.25)`).run(cid);
+  db.prepare(`INSERT INTO employees(company_id, name, base_salary, credit_points, car_value) VALUES (?, 'עובד ב', 900000, 2.75, 250000)`).run(cid);
+  const run = P.prepareRun(db, cid, '2026-10', {});
+  assert.strictEqual(run.slips.length, 2);
+  P.postRun(db, cid, '2026-10');
+  const tb = L.trialBalance(db, cid);
+  assert.strictEqual(tb.reduce((s, r) => s + r.balance, 0), 0);
+  const r102 = P.report102(db, cid, '2026-10');
+  assert.strictEqual(r102.employees, 2);
+  const f = db.prepare(`SELECT * FROM filings WHERE kind = 'withholding'`).get();
+  assert.strictEqual(f.due_date, '2026-11-15');
+  P.unpostRun(db, cid, '2026-10');
+  assert.strictEqual(db.prepare('SELECT COUNT(*) AS n FROM journal_entries').get().n, 0);
+});
+
+test('ייבוא דף בנק, הצעות שיוך ורישום', () => {
+  const { db, cid } = setup();
+  const ba = B.createBankAccount(db, cid, { name: 'פועלים', bank: '12', branch: '681', number: '683945' });
+  D.createDocument(db, cid, { kind: 'sale_invoice', date: '2026-10-01', contact_name: 'ניו קונטרול', net: 3000 });
+  const rows = [
+    ['בנק הפועלים - תנועות בחשבון'], [],
+    ['תאריך', 'תאריך ערך', 'הפעולה', 'אסמכתא', 'חובה', 'זכות', 'יתרה בש"ח'],
+    ['05/10/2026', '05/10/2026', 'העברה מניו קונטרול', '111', '', '3,540.00', '13,540.00'],
+    ['07/10/2026', '07/10/2026', 'עמלת פעולות', '', '25.50', '', '13,514.50'],
+    ['15/10/2026', '15/10/2026', 'מע"מ תשלום', '', '5,000.00', '', '8,514.50'],
+  ];
+  const ws = XLSX.utils.aoa_to_sheet(rows); const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'x');
+  const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  const parsed = B.parseStatement(buf, 'poalim.xlsx', 'bank');
+  assert.strictEqual(parsed.rows.length, 3);
+  assert.strictEqual(parsed.rows[0].amount, 354000);
+  assert.strictEqual(parsed.rows[1].amount, -2550);
+  let r = B.importStatement(db, ba, parsed);
+  assert.strictEqual(r.added, 3);
+  r = B.importStatement(db, ba, parsed);
+  assert.strictEqual(r.added, 0, 'לא מייבא פעמיים');
+  const list = B.listTxns(db, cid, { status: 'new' });
+  const inc = list.find(t => t.amount === 354000);
+  assert.strictEqual(inc.suggestion.type, 'document');
+  const fee = list.find(t => t.amount === -2550);
+  assert.strictEqual(fee.suggestion.label, 'עמלות בנק');
+  const res = B.autoPost(db, cid, {});
+  assert.strictEqual(res.posted, 1);
+  const doc = db.prepare(`SELECT * FROM documents WHERE kind = 'sale_invoice'`).get();
+  assert.strictEqual(doc.status, 'paid');
+  B.postTxn(db, cid, fee.id, { account_id: fee.suggestion.account_id, learn: true, pattern: 'עמלת פעולות' });
+  assert.strictEqual(db.prepare('SELECT COUNT(*) AS n FROM rules').get().n, 1);
+  const rec = B.reconciliation(db, ba);
+  assert.strictEqual(rec.pendingCount, 1);
+});
+
+test('כרטיס אשראי: חיוב הופך להוצאה', () => {
+  const rows = [['תאריך עסקה', 'שם בית העסק', 'סכום עסקה', 'סכום חיוב'], ['01/11/2026', 'פז חברת נפט', '300', '300']];
+  const ws = XLSX.utils.aoa_to_sheet(rows); const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'x');
+  const p = B.parseStatement(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), 'max.xlsx', 'credit_card');
+  assert.strictEqual(p.rows[0].amount, -30000);
+});
+
+test('לוח מועדים', () => {
+  const { db, cid } = setup();
+  const d = T.deadlines(db, { today: '2026-11-28' });
+  const vat = d.find(x => x.kind === 'vat' && x.period === '2026-10');
+  assert.ok(vat && vat.overdue, 'מע"מ 9-10 באיחור');
+  assert.strictEqual(vat.due_date, '2026-11-19');
+});
+
+test('לא מציג מועדים מלפני תחילת העבודה בתוכנה', () => {
+  const db = DB.open(':memory:');
+  L.createCompany(db, { name: 'חדשה', start_date: '2026-11-01' });
+  const d = T.deadlines(db, { today: '2026-11-28' });
+  assert.strictEqual(d.filter(x => x.kind === 'vat').length, 0);
+});
+
+test('יתרת פתיחה מתוך התאמת בנק', () => {
+  const { db, cid } = setup();
+  const ba = B.createBankAccount(db, cid, { name: 'פועלים' });
+  B.importStatement(db, ba, { rows: [{ date: '2026-10-05', description: 'x', reference: '', amount: -1000, balance: 99000 }] });
+  const r = B.reconciliation(db, ba);
+  assert.strictEqual(r.openingGap, 100000);
+  B.postOpening(db, cid, ba, r.openingDate, r.openingGap);
+  assert.strictEqual(B.reconciliation(db, ba).openingGap, 0);
+});
+
+test('ייצוא מבנה אחיד וקריאה חוזרת', () => {
+  const K = require('../src/bkmv'); const X = require('../src/bkmv-export');
+  const { db, cid } = setup();
+  D.createDocument(db, cid, { kind: 'sale_invoice', date: '2026-03-01', contact_name: 'לקוח א', net: 1234.56 });
+  D.createDocument(db, cid, { kind: 'purchase_invoice', date: '2026-03-02', contact_name: 'ספק', total: 590 });
+  const r = X.build(db, cid, { from: '2026-01-01', to: '2026-12-31' });
+  const lines = new TextDecoder('windows-1255').decode(r.data).split('\r\n').filter(Boolean);
+  assert.ok(lines.filter(l => l.startsWith('B100')).every(l => l.length === 317), 'אורך B100');
+  assert.ok(lines.filter(l => l.startsWith('B110')).every(l => l.length === 376), 'אורך B110');
+  assert.strictEqual(new TextDecoder('windows-1255').decode(r.ini).split('\r\n')[0].length, 466, 'אורך A000');
+  const p = K.parse(r.data);
+  const db2 = DB.open(':memory:'); const c2 = L.createCompany(db2, { name: 'בדיקה', withDefaultAccounts: true });
+  K.importInto(db2, c2, r.data, { mode: 'full' });
+  const sales = L.accountByCode(db2, c2, '4000');
+  assert.strictEqual(L.balanceOf(db2, sales.id), -123456);
+  assert.ok(X.exportZip(db, cid, { from: '2026-01-01', to: '2026-12-31' }).length > 100);
+});
+
+test('עדכון פרטי חברה', () => {
+  const { db, cid } = setup();
+  L.updateCompany(db, cid, { advance_rate: 2.5, active: 0 });
+  const c = db.prepare('SELECT * FROM companies WHERE id = ?').get(cid);
+  assert.strictEqual(c.advance_rate, 2.5);
+  assert.strictEqual(c.active, 0);
+});
