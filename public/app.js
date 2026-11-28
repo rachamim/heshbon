@@ -112,7 +112,7 @@ async function render() {
   const overdue = state._overdue || 0;
   app.innerHTML = `<div class="layout">
     <aside class="side no-print">
-      <div class="logo">קולמוס חשבונות<small>הנהלת חשבונות פנימית${state.features && state.features.version ? ' · גרסה ' + e(state.features.version) : ''}</small></div>
+      <div class="logo"><img class="mark" src="/kolmus-mark.png" alt=""><span>קולמוס חשבונות<small>הנהלת חשבונות פנימית${state.features && state.features.version ? ' · גרסה ' + e(state.features.version) : ''}</small></span></div>
       <select id="company-select">${state.companies.map(c => `<option value="${c.id}" ${c.id === state.cid ? 'selected' : ''}>${e(c.name)}${c.active ? '' : ' (לא פעילה)'}</option>`).join('')}
         ${state.user?.role === 'admin' ? '<option value="new">+ חברה חדשה…</option>' : ''}</select>
       <nav>${Object.entries(ROUTES).map(([k, [t, , ic]]) => (k === 'reports' ? '<div class="sep"></div>' : '') +
@@ -134,7 +134,7 @@ async function render() {
 function renderLogin(app) {
   const setup = state.needsSetup;
   app.innerHTML = `<div class="login"><div class="card">
-    <h1>קולמוס חשבונות</h1>
+    <img class="mark login-mark" src="/kolmus-mark.png" alt=""><h1>קולמוס חשבונות</h1>
     <p class="muted">${setup ? 'כניסה ראשונה: צור את משתמש המנהל.' : 'כניסה למערכת'}</p>
     <form id="lf" class="grid">${setup ? '<input name="name" placeholder="השם שלך" required>' : ''}
     <input name="username" placeholder="שם משתמש" autocomplete="username" dir="ltr" ${setup ? 'required' : ''} autofocus>

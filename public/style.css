@@ -153,3 +153,8 @@ details summary { cursor: pointer; color: var(--muted); }
   .table-wrap { overflow-x: auto; }
   h1 { font-size: 20px; }
 }
+.mark { width: 44px; height: 44px; object-fit: contain; flex: none;
+  -webkit-mask-image: radial-gradient(ellipse 70% 75% at 52% 48%, #000 55%, rgba(0,0,0,.85) 72%, rgba(0,0,0,.35) 88%, transparent 100%);
+  mask-image: radial-gradient(ellipse 70% 75% at 52% 48%, #000 55%, rgba(0,0,0,.85) 72%, rgba(0,0,0,.35) 88%, transparent 100%); }
+.side .logo { display: flex; align-items: center; gap: 10px; }
+.login-mark { width: 96px; height: 96px; display: block; margin: 0 auto 8px; }
