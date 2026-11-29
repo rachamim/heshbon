@@ -545,3 +545,27 @@ test('מרכז לקוחות: בקשה מגיעה, תשובה ומתגים חוז
   assert.throws(() => HUB.upsertClient(hub, { install_id: 'bad' }));
   assert.ok(CL.since('1.21.0').some(e => e.v === '1.22.0')); assert.equal(CL.since(CL.LOG[0].v).length, 0);
 });
+
+test('הסדרים עם רשויות: לוח תשלומים, סימון שולם, תזרים', () => {
+  const ARR = require('../src/arrangements'); const CF = require('../src/cashflow');
+  const { db, cid } = setup(); ARR.ensure(db);
+  const t = new Date().toISOString().slice(0, 10);
+  const first = ARR.addMonths(t.slice(0, 8) + '15', 1);
+  const { id } = ARR.save(db, cid, { authority: 'מע"מ', office: 'פתח תקווה', total_debt: 58234, down_payment: 10000, down_date: t, installments: 12, first_date: first });
+  let a = ARR.list(db, cid)[0];
+  assert.equal(a.payments.length, 13);
+  assert.equal(a.payments.reduce((s, p) => s + p.amount, 0), 5823400); // סכום כל התשלומים = החוב
+  assert.equal(a.payments[1].due_date, first); assert.equal(a.payments[12].due_date, ARR.addMonths(first, 11));
+  assert.equal(ARR.addMonths('2027-01-31', 1), '2027-02-28');
+  ARR.setPaid(db, cid, a.payments[0].id, true);
+  a = ARR.list(db, cid)[0]; assert.equal(a.paid, 1000000); assert.equal(a.next.n, 1);
+  // עריכה לא מוחקת את מה שסומן כשולם
+  ARR.save(db, cid, { authority: 'מע"מ', total_debt: 58234, down_payment: 10000, down_date: t, installments: 10, first_date: first }, id);
+  a = ARR.list(db, cid)[0]; assert.equal(a.payments.length, 11); assert.ok(a.payments[0].paid_date);
+  const f = CF.forecast(db, cid, { weeks: 13 });
+  const ev = f.rows.flatMap(r => r.events).filter(e => e.type === 'arrangement');
+  assert.ok(ev.length >= 2); assert.ok(ev[0].label.includes('הסדר מע"מ')); assert.ok(ev.every(e => e.amount < 0));
+  for (const p of a.payments) ARR.setPaid(db, cid, p.id, true);
+  assert.equal(ARR.list(db, cid)[0].status, 'done');
+  assert.throws(() => ARR.save(db, cid, { authority: 'מע"מ' }));
+});

@@ -225,7 +225,10 @@ function createApp(db) {
       return { id: c.id, name: c.name, vat_id: c.vat_id, income: pl.income, profit: pl.profit, banks, pendingBank: pending,
         vatEstimate: vatNow.payable, vatPeriod: vatNow.period.label, receivable, payable, employees, advance_rate: c.advance_rate, entity_type: c.entity_type, car: [Number(today.slice(0, 4)), Number(today.slice(0, 4)) - 1].map(y => RP.carCheck(db, c.id, y)).find(x => x.atRisk) || null };
     });
-    return { today, companies, deadlines: T.deadlines(db, { today, monthsBack: 12 }).filter(d => d.status === 'open' && (d.overdue || d.days_left <= 21)) };
+    const ARRd = require('./src/arrangements'); ARRd.ensure(db);
+    const in30 = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
+    const arrangements = companies.flatMap(c => ARRd.upcoming(db, c.id, in30).map(p => ({ ...p, company: c.name, label: ARRd.label(p), overdue: p.due_date < today })));
+    return { today, companies, arrangements, deadlines: T.deadlines(db, { today, monthsBack: 12 }).filter(d => d.status === 'open' && (d.overdue || (d.days_left != null && d.days_left <= 21) || d.days_left == null)) };
   }));
 
   // ---------- חשבונות ----------
@@ -485,6 +488,20 @@ function createApp(db) {
   });
   app.post('/api/c/:cid/documents/:id/send', sendDoc('documents'));
   app.post('/api/c/:cid/proposals/:id/send', sendDoc('proposals'));
+  // הסדרים עם רשויות
+  const ARR = require('./src/arrangements'); ARR.ensure(db);
+  const ARRpath = (req) => { const a = db.prepare('SELECT * FROM tax_arrangements WHERE id = ? AND company_id = ?').get(Number(req.params.id), cid(req)); if (!a) throw L.httpErr(404, 'לא נמצא'); return a; };
+  app.get('/api/c/:cid/arrangements', h((req) => ({ list: ARR.list(db, cid(req)), authorities: ARR.AUTHORITIES, methods: ARR.METHODS })));
+  app.post('/api/c/:cid/arrangements', h((req) => ARR.save(db, cid(req), req.body)));
+  app.put('/api/c/:cid/arrangements/:id', h((req) => ARR.save(db, cid(req), req.body, Number(req.params.id))));
+  app.delete('/api/c/:cid/arrangements/:id', h((req) => ARR.remove(db, FILES, cid(req), Number(req.params.id))));
+  app.post('/api/c/:cid/arrangements/:id/status', h((req) => ARR.setStatus(db, cid(req), Number(req.params.id), req.body.status)));
+  app.post('/api/c/:cid/arrangement-payments/:pid/paid', h((req) => ARR.setPaid(db, cid(req), Number(req.params.pid), req.body.paid === false ? null : (req.body.date || true))));
+  app.post('/api/c/:cid/arrangements/:id/file', upload.single('file'), h((req) => { ARRpath(req); if (!req.file) throw L.httpErr(400, 'לא נבחר קובץ'); return ARR.attach(db, FILES, cid(req), Number(req.params.id), Buffer.from(req.file.originalname, 'latin1').toString('utf8'), req.file.buffer); }));
+  app.get('/api/c/:cid/arrangements/:id/file', (req, res) => { try { const a = ARRpath(req); if (!a.file_name) return res.status(404).end(); res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(a.original_name || a.file_name)}`); res.type(a.mime || 'application/octet-stream').sendFile(path.join(FILES, path.basename(a.file_name))); } catch { res.status(404).end(); } });
+  // קריאת מכתב הסדר (PDF/תמונה) ← שדות לטופס
+  app.post('/api/c/:cid/arrangements/read', upload.single('file'), h(async (req) => { if (!req.file) throw L.httpErr(400, 'לא נבחר קובץ'); if (!AI.enabled()) throw L.httpErr(400, 'קריאה אוטומטית לא פעילה — ממלאים ידנית'); const ext = path.extname(Buffer.from(req.file.originalname, 'latin1').toString('utf8')).toLowerCase(); return ARR.readLetter(AI, req.file.buffer, req.file.mimetype || ARR.MIME[ext]); }));
+
   // עמותה: סניפים/קבוצות ודוח לפי סניף
   const NP = require('./src/nonprofit');
   app.get('/api/c/:cid/projects', h((req) => NP.projects(db, cid(req))));

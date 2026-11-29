@@ -96,6 +96,7 @@ const ROUTES = {
   'bank': ['בנק ואשראי', pageBank, '🏦'],
   'cashflow': ["תזרים וצ'קים", pageCashflow, '💧'],
   'authorities': ['דיווחים לרשויות', pageReportsCenter, '🏛'],
+  'arrangements': ['הסדרים עם רשויות', pageArrangements, '🤝'],
   'vat': ['מע"מ ומקדמות', pageVat, '📤'],
   'payroll': ['שכר ועובדים', pagePayroll, '👥'],
   'reports': ['דוחות', pageReports, '📊'],
@@ -255,6 +256,9 @@ async function pageDashboard(el) {
   const ob = await onboardingCard();
   const noMail = state.user && !state.user.email ? `<div class="alert info row" id="mymail">🔑 כדי שתוכל לאפס סיסמה אם תשכח — רשום את המייל שלך: <input type="email" id="mymailv" dir="ltr" placeholder="name@gmail.com" style="max-width:260px"><button class="small primary" id="mymails">שמור</button></div>` : '';
   el.innerHTML = `<h1>לוח בקרה</h1>${noMail}${ob}
+    ${d.arrangements && d.arrangements.length ? `<div class="card"><h2>🤝 הסדרים — תשלומים ב-30 הימים הקרובים</h2><table><tr><th>מועד</th><th>חברה</th><th>מה</th><th>סכום</th><th></th></tr>
+      ${d.arrangements.map(p => `<tr><td class="${p.overdue ? 'neg' : ''}">${fmtDate(p.due_date)}${p.overdue ? ' — באיחור!' : ''}</td><td>${e(p.company)}</td><td>${e(p.label)}</td><td>${money(p.amount)}</td>
+        <td><button class="small" data-arrpaid="${p.id}" data-arrc="${p.company_id}">שולם ✓</button></td></tr>`).join('')}</table><div class="small" style="margin-top:8px"><a href="#/arrangements">לכל ההסדרים ←</a></div></div>` : ''}
     ${d.deadlines.length ? `<div class="card"><h2>⏰ דיווחים קרובים ובאיחור</h2>${deadlineTable(d.deadlines.slice(0, 12))}<div class="small" style="margin-top:8px"><a href="#/todo">לכל המועדים ←</a></div></div>` : `<div class="alert ok">אין דיווחים פתוחים בשלושת השבועות הקרובים.</div>`}
     <div class="grid c2">${d.companies.map(c => `<div class="card company-card">
       <div class="row between"><h2><a data-go="${c.id}" data-r="">${e(c.name)}</a></h2><span class="muted small">${e(c.vat_id || '')}</span></div>
@@ -272,6 +276,7 @@ async function pageDashboard(el) {
       ${c.entity_type !== 'nonprofit' && !c.advance_rate && c.profit > 0 ? `<div class="alert bad" style="margin:10px 0 0">החברה ברווח אבל שיעור המקדמות הוא 0%. מצטבר חוב מס. <a data-go="${c.id}" data-r="settings">עדכן שיעור</a></div>` : ''}
     </div>`).join('')}</div>`;
   bindOnboardingCard(el);
+  $$('[data-arrpaid]', el).forEach(b => b.onclick = async () => { try { await post(`/api/c/${b.dataset.arrc}/arrangement-payments/${b.dataset.arrpaid}/paid`, {}); toast('סומן כשולם'); render(); } catch (ex) { fail(ex); } });
   if ($('#mymails', el)) $('#mymails', el).onclick = async () => { try { await put('/api/me/email', { email: $('#mymailv', el).value }); state.user.email = $('#mymailv', el).value; $('#mymail', el).remove(); toast('נשמר'); } catch (ex) { fail(ex); } };
   $$('[data-go]', el).forEach(a => a.onclick = async () => { state.cid = Number(a.dataset.go); localStorage.setItem('cid', state.cid); await loadAccounts(); location.hash = '#/' + a.dataset.r; render(); });
   bindDeadlineButtons(el);
@@ -2065,4 +2070,74 @@ async function pageHub(el) {
   $$('.hubreq', el).forEach(x => $('.hsave', x).onclick = async () => { try { await put(`/api/hub/requests/${x.dataset.id}`, { status: $('.hs', x).value, answer: $('.ha', x).value, scope: $('.hs', x).value === 'done_all' ? 'all' : $('.hs', x).value === 'done_client' ? 'client' : null }); toast('נשמר — הלקוח יראה את זה'); } catch (ex) { fail(ex); } });
   $$('[data-cid]', el).forEach(x => $('.csave', x).onclick = async () => { let flags; try { flags = JSON.parse($('.cf', x).value || '{}'); } catch { return toast('המתגים לא בפורמט נכון, למשל {"x":true}', true); }
     try { await put(`/api/hub/clients/${x.dataset.cid}`, { contact: $('.cc', x).value, notes: $('.cn', x).value, flags }); toast('נשמר'); } catch (ex) { fail(ex); } });
+}
+
+// ---------- הסדרים עם רשויות ----------
+async function pageArrangements(el) {
+  const d = await api(C('/arrangements'));
+  const act = d.list.filter(a => a.status === 'active'), other = d.list.filter(a => a.status !== 'active');
+  const card = (a) => {
+    const pct = a.total_debt ? Math.round(a.paid / (a.paid + a.remaining || 1) * 100) : 0;
+    return `<div class="card" data-arr="${a.id}"><div class="row between"><div><h2 style="margin:0">${e(a.authority)}${a.office ? ` · <span class="muted">${e(a.office)}</span>` : ''}</h2>
+      <div class="small muted">${a.reference ? 'מס׳ ' + e(a.reference) + ' · ' : ''}${a.signed_date ? 'נחתם ' + fmtDate(a.signed_date) + ' · ' : ''}${a.method_label ? e(a.method_label) + ' · ' : ''}${a.contact ? e(a.contact) : ''}</div></div>
+      <div class="row">${a.file_name ? `<a class="btn small" target="_blank" href="${C(`/arrangements/${a.id}/file`)}">📄 המסמך</a>` : ''}<button class="small" data-aed="${a.id}">ערוך</button></div></div>
+      <div class="row" style="gap:24px;margin:8px 0"><div>חוב <b>${money(a.total_debt)}</b></div><div>שולם <b>${money(a.paid)}</b></div><div>נשאר <b>${money(a.remaining)}</b></div>
+        ${a.next ? `<div>התשלום הבא: <b class="${a.next.due_date < today() ? 'neg' : ''}">${fmtDate(a.next.due_date)} · ${money(a.next.amount)}</b></div>` : `<span class="pill ok">${a.status === 'cancelled' ? 'בוטל' : 'שולם במלואו'}</span>`}</div>
+      <div style="height:8px;background:var(--line,#e5e7eb);border-radius:6px"><div style="height:8px;width:${pct}%;background:var(--ok,#16a34a);border-radius:6px"></div></div>
+      ${a.conditions ? `<div class="alert warn small" style="margin-top:8px">⚠ ${e(a.conditions)}</div>` : ''}
+      <details style="margin-top:8px"><summary>לוח תשלומים (${a.payments.length})</summary><table><tr><th>#</th><th>מועד</th><th>סכום</th><th>מצב</th><th></th></tr>
+        ${a.payments.map(p => `<tr><td>${p.n === 0 ? 'מקדמה' : p.n}</td><td>${fmtDate(p.due_date)}</td><td>${money(p.amount)}</td>
+          <td>${p.paid_date ? `<span class="pill ok">שולם ${fmtDate(p.paid_date)}</span>` : p.due_date < today() ? '<span class="pill bad">באיחור</span>' : '<span class="pill">פתוח</span>'}</td>
+          <td>${p.paid_date ? `<a class="small" data-unpay="${p.id}">בטל סימון</a>` : `<button class="small" data-pay="${p.id}">שולם ✓</button>`}</td></tr>`).join('')}</table></details></div>`;
+  };
+  el.innerHTML = `<div class="row between"><h1>הסדרים עם רשויות · ${e(company().name)}</h1><button class="primary" id="arradd">+ הסדר חדש</button></div>
+    <p class="muted">פריסת חוב מול מע"מ, מס הכנסה, ביטוח לאומי, עירייה ועוד. כל תשלום נכנס לתזרים ולתזכורות בלוח הבקרה.</p>
+    ${act.length ? act.map(card).join('') : '<div class="card empty">אין הסדרים פעילים.</div>'}
+    ${other.length ? `<details><summary class="muted">הסדרים שהסתיימו (${other.length})</summary>${other.map(card).join('')}</details>` : ''}`;
+  $('#arradd').onclick = () => arrangementModal(null, d);
+  $$('[data-aed]', el).forEach(b => b.onclick = () => arrangementModal(d.list.find(a => a.id === Number(b.dataset.aed)), d));
+  $$('[data-pay]', el).forEach(b => b.onclick = async () => { await post(C(`/arrangement-payments/${b.dataset.pay}/paid`), {}); render(); });
+  $$('[data-unpay]', el).forEach(b => b.onclick = async () => { await post(C(`/arrangement-payments/${b.dataset.unpay}/paid`), { paid: false }); render(); });
+}
+function arrangementModal(a, d) {
+  const sh = (x) => x ? (x / 100) : '';
+  modal(a ? 'עריכת הסדר' : 'הסדר חדש עם רשות', `
+    ${a ? '' : `<div class="alert info small">יש מכתב או צילום של ההסדר? <label class="btn small">📄 העלה ואני אמלא לבד<input type="file" id="arrfile" accept=".pdf,image/*" hidden></label> <span id="arrread" class="muted"></span></div>`}
+    <form id="arf" class="form c3">
+      <label class="f">רשות<select name="authority">${d.authorities.map(x => `<option ${a && a.authority === x ? 'selected' : ''}>${e(x)}</option>`).join('')}</select></label>
+      <label class="f">משרד / סניף<input name="office" value="${e(a?.office || '')}" placeholder='למשל מע"מ פתח תקווה'></label>
+      <label class="f">פקיד/ה וטלפון<input name="contact" value="${e(a?.contact || '')}"></label>
+      <label class="f">מספר הסדר / תיק<input name="reference" value="${e(a?.reference || '')}"></label>
+      <label class="f">תאריך ההסדר<input type="date" name="signed_date" value="${a?.signed_date || today()}"></label>
+      <label class="f">אופן תשלום<select name="method"><option value="">—</option>${Object.entries(d.methods).map(([k, l]) => `<option value="${k}" ${a?.method === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="f">סה"כ החוב (₪)<input type="number" step="0.01" name="total_debt" value="${sh(a?.total_debt)}"></label>
+      <label class="f">מקדמה (₪)<input type="number" step="0.01" name="down_payment" value="${sh(a?.down_payment)}"></label>
+      <label class="f">תאריך המקדמה<input type="date" name="down_date" value="${a?.down_date || ''}"></label>
+      <label class="f">מספר תשלומים<input type="number" name="installments" min="0" value="${a?.installments || ''}"></label>
+      <label class="f">סכום כל תשלום (₪)<input type="number" step="0.01" name="installment_amount" value="${sh(a?.installment_amount)}" placeholder="ריק = מחלקים את היתרה"></label>
+      <label class="f">תאריך התשלום הראשון<input type="date" name="first_date" value="${a?.first_date || ''}"></label>
+      <label class="f full">תנאים חשובים (ריבית, מה קורה אם מפספסים תשלום, דוחות שחייבים להגיש)<textarea name="conditions" rows="2">${e(a?.conditions || '')}</textarea></label>
+      <label class="f full">הערות<textarea name="notes" rows="2">${e(a?.notes || '')}</textarea></label>
+      ${a ? `<label class="f full">מסמך ההסדר (PDF / צילום)<input type="file" name="file" accept=".pdf,image/*"></label>` : ''}
+    </form>
+    <div class="actions"><button class="primary" id="arsave">שמור</button>${a ? `<button id="ardone">${a.status === 'active' ? 'סמן שהסתיים' : 'החזר לפעיל'}</button><button class="danger" id="ardel">מחק</button>` : ''}<button data-close>ביטול</button></div>`, {
+    wide: true, onOpen: (m, close) => {
+      let pending = null;
+      const fill = (j) => { const f = $('#arf', m); for (const [k, v] of Object.entries(j || {})) { if (v == null || !f[k]) continue; if (f[k].tagName === 'SELECT' && ![...f[k].options].some(o => (o.value || o.text) === String(v))) continue; f[k].value = v; } };
+      if ($('#arrfile', m)) $('#arrfile', m).onchange = async (ev) => {
+        pending = ev.target.files[0]; if (!pending) return; $('#arrread', m).textContent = 'קורא את המסמך…';
+        const fd = new FormData(); fd.append('file', pending);
+        try { const r = await fetch(C('/arrangements/read'), { method: 'POST', body: fd }); const j = await r.json(); if (!r.ok) throw new Error(j.error); fill(j); $('#arrread', m).textContent = '✔ מולא מהמסמך — בדוק את השדות לפני שמירה'; }
+        catch (ex) { $('#arrread', m).textContent = (ex.message || 'לא הצלחתי לקרוא') + ' — המסמך יישמר, מלא ידנית'; }
+      };
+      const upFile = async (id, file) => { if (!file) return; const fd = new FormData(); fd.append('file', file); await fetch(C(`/arrangements/${id}/file`), { method: 'POST', body: fd }); };
+      $('#arsave', m).onclick = async () => {
+        const f = $('#arf', m); const v = formData(f); delete v.file;
+        try { const r = a ? (await put(C(`/arrangements/${a.id}`), v), { id: a.id }) : await post(C('/arrangements'), v);
+          await upFile(r.id, pending || (f.file && f.file.files[0])); toast('נשמר — התשלומים נכנסו לתזרים'); close(); render(); } catch (ex) { fail(ex); }
+      };
+      if ($('#ardone', m)) $('#ardone', m).onclick = async () => { await post(C(`/arrangements/${a.id}/status`), { status: a.status === 'active' ? 'done' : 'active' }); close(); render(); };
+      if ($('#ardel', m)) $('#ardel', m).onclick = async () => { if (!confirm('למחוק את ההסדר וכל לוח התשלומים?')) return; await del(C(`/arrangements/${a.id}`)); close(); render(); };
+    }
+  });
 }

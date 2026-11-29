@@ -143,6 +143,8 @@ function forecast(db, companyId, { weeks = 13, today = iso(Date.now()), minBalan
     } catch { amt = 0; }
     push(x.due_date, -Math.abs(amt || 0), `${x.kind_label} ${x.period_label}`, 'tax');
   }
+  // הסדרי תשלומים עם רשויות
+  { const ARR = require('./arrangements'); try { ARR.ensure(db); for (const p of ARR.upcoming(db, companyId, end)) push(p.due_date, -p.amount, ARR.label(p), 'arrangement'); } catch { } }
   // שכר נטו — לפי המשכורת האחרונה, ב־9 לכל חודש
   const lastRun = db.prepare(`SELECT id FROM payroll_runs WHERE company_id = ? ORDER BY period DESC LIMIT 1`).get(companyId);
   if (lastRun) {
