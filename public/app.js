@@ -316,6 +316,14 @@ function newCompanyModal() {
 window.newCompanyModal = newCompanyModal;
 
 // ---------- לוח בקרה ----------
+// גיבוי מחוץ לשרת: למנהל בלבד — אם לא מחובר או שלא הצליח יומיים
+function backupAlert(b) {
+  if (!b || !state.features?.oauth?.google) return '';
+  if (!b.connected) return `<div class="alert warn">💾 הגיבוי נשמר רק על השרת עצמו. כדאי לחבר גיבוי יומי ל-Google Drive — לחיצה אחת. <a href="#/settings?t=system">לחיבור ←</a></div>`;
+  if (b.stale) return `<div class="alert bad">💾 הגיבוי ל-Google Drive לא הצליח ביומיים האחרונים${b.last_err ? ': ' + e(b.last_err) : ''}. <a href="#/settings?t=system">לבדיקה ←</a></div>`;
+  return '';
+}
+
 async function pageDashboard(el) {
   const d = await api('/api/dashboard');
   state._overdue = (await api('/api/deadlines?months=12')).filter(x => x.overdue).length;
@@ -331,7 +339,7 @@ async function pageDashboard(el) {
   const one = d.companies.length === 1; const coCol = (v) => one ? '' : `<td>${e(v)}</td>`; const coTh = one ? '' : '<th>חברה</th>';
   const ob = await onboardingCard();
   const noMail = state.user && !state.user.email ? `<div class="alert info row" id="mymail">🔑 כדי שתוכל לאפס סיסמה אם תשכח — רשום את המייל שלך: <input type="email" id="mymailv" dir="ltr" placeholder="name@gmail.com" style="max-width:260px"><button class="small primary" id="mymails">שמור</button></div>` : '';
-  el.innerHTML = `<div class="row between"><h1>לוח בקרה${one ? ' · ' + e(d.companies[0].name) : ''}</h1>${multi ? `<div class="seg"><a class="${!all ? 'active' : ''}" data-scope="0">החברה הנבחרת</a><a class="${all ? 'active' : ''}" data-scope="1">כל החברות</a></div>` : ''}</div>${noMail}${ob}
+  el.innerHTML = `<div class="row between"><h1>לוח בקרה${one ? ' · ' + e(d.companies[0].name) : ''}</h1>${multi ? `<div class="seg"><a class="${!all ? 'active' : ''}" data-scope="0">החברה הנבחרת</a><a class="${all ? 'active' : ''}" data-scope="1">כל החברות</a></div>` : ''}</div>${noMail}${backupAlert(d.backup)}${ob}
     <div class="grid ${one ? '' : 'c2'}">${d.companies.map(c => `<div class="card company-card">
       <div class="row between"><h2><a data-go="${c.id}" data-r="">${e(c.name)}</a></h2><span class="muted small">${e(c.vat_id || '')}</span></div>
       <div class="grid c3">
@@ -1274,15 +1282,30 @@ async function pageSettings(el) {
     $('#addu').onclick = () => umodal();
     $$('[data-ured]', st).forEach(b => b.onclick = () => umodal(users.find(u => u.id == b.dataset.ured)));
   } else {
-    const log = await api('/api/audit');
-    st.innerHTML = `<p class="small muted">גרסת התוכנה: ${e(state.features?.version || '')}</p><div class="grid c2"><div class="card"><h2>גיבוי</h2><p>כל הנתונים נמצאים בקובץ אחד. הורד גיבוי פעם בשבוע ושמור אותו בדרייב.</p><a class="btn primary" href="/api/backup">⬇ הורד גיבוי עכשיו</a></div>
+    const [log, off] = await Promise.all([api('/api/audit'), api('/api/offsite')]);
+    const when = (iso) => iso ? new Date(iso).toLocaleString('he-IL', { timeZone: 'Asia/Jerusalem', dateStyle: 'short', timeStyle: 'short' }) : '';
+    const offCard = !off.available ? '' : `<div class="card"><h2>💾 גיבוי יומי ל-Google Drive</h2>
+      ${qp('drive') === 'ok' ? '<div class="alert ok">✔ חובר. הגיבוי הראשון רץ עכשיו ברקע — רעננו בעוד דקה.</div>' : qp('drive') === 'err' ? `<div class="alert warn">החיבור לא הושלם: ${e(qp('msg') || '')}</div>` : ''}
+      ${off.connected ? `<p>מחובר ל-<b dir="ltr">${e(off.email)}</b>. כל לילה נשלח לדרייב עותק של הספרים וכל קובץ חדש שהועלה. נשמרים 30 הימים האחרונים, בתיקייה "קולמוס חשבונות - גיבוי".</p>
+        <p class="small">${off.last_ok ? `גיבוי אחרון: <b>${when(off.last_ok)}</b>${off.last_size ? ` · ${Math.max(1, Math.round(off.last_size / 1024))} KB` : ''} · קבצים בדרייב: ${off.files_sent}${off.files_left ? ` (עוד ${off.files_left} בדרך)` : ''}` : 'עוד לא בוצע גיבוי.'}</p>
+        ${off.last_err ? `<div class="alert ${off.stale ? 'bad' : 'warn'} small">ניסיון אחרון נכשל (${when(off.last_err_at)}): ${e(off.last_err)}</div>` : ''}
+        <div class="row"><button class="primary" id="offrun">גבה עכשיו</button><button id="offre">חבר חשבון אחר</button><button class="danger" id="offdel">נתק</button></div>`
+      : `<p>היום הגיבוי נשמר רק על השרת. אם השרת עצמו ייפגע — הגיבוי ילך איתו. מחברים פעם אחת את ה-Google Drive שלך, ומאז כל לילה נשלח לשם עותק של הספרים ושל כל הקבצים.</p>
+        <p class="small muted">התוכנה תקבל גישה רק לקבצים שהיא עצמה יוצרת בדרייב — לא לשאר הקבצים שלך.</p>
+        <button class="primary" id="offon">חבר Google Drive</button>`}</div>`;
+    st.innerHTML = `<p class="small muted">גרסת התוכנה: ${e(state.features?.version || '')}</p>${offCard}<div class="grid c2"><div class="card"><h2>הורדת גיבוי למחשב</h2><p>כל הנתונים נמצאים בקובץ אחד. אפשר להוריד עותק בכל רגע.</p><a class="btn primary" href="/api/backup">⬇ הורד גיבוי עכשיו</a></div>
       <div class="card"><h2>החלפת סיסמה</h2><form id="pw" class="row"><input type="password" name="password" placeholder="סיסמה חדשה" minlength="${state.cloud ? 10 : 6}" required><button class="primary">החלף</button></form></div></div>
       <div class="card"><h2>יומן פעולות</h2><div class="table-wrap" style="max-height:400px"><table><tr><th>מתי</th><th>מי</th><th>חברה</th><th>פעולה</th><th>פרטים</th></tr>${log.map(l => `<tr><td class="small">${e(l.at)}</td><td>${e(l.user_name || '')}</td><td>${e(l.company || '')}</td><td>${e(AUDIT_LABEL[l.action] || l.action)}</td><td class="small">${e(auditText(l.details))}</td></tr>`).join('')}</table></div></div>`;
     $('#pw').onsubmit = async (ev) => { ev.preventDefault(); try { await post('/api/password', formData(ev.target)); toast('הסיסמה הוחלפה'); ev.target.reset(); } catch (ex) { fail(ex); } };
+    const offStart = async () => { try { const r = await post('/api/offsite/start', {}); location.href = r.url; } catch (ex) { fail(ex); } };
+    if ($('#offon')) $('#offon').onclick = offStart;
+    if ($('#offre')) $('#offre').onclick = offStart;
+    if ($('#offrun')) $('#offrun').onclick = async (ev) => { ev.target.disabled = true; ev.target.textContent = 'מגבה…'; try { const r = await post('/api/offsite/run', {}); toast(`הגיבוי נשמר בדרייב${r.files ? ` · ${r.files} קבצים חדשים` : ''}`); } catch (ex) { fail(ex); } render(); };
+    if ($('#offdel')) $('#offdel').onclick = async () => { if (!confirm('לנתק את הגיבוי לדרייב? הגיבויים שכבר נשמרו שם נשארים.')) return; try { await del('/api/offsite'); toast('נותק'); render(); } catch (ex) { fail(ex); } };
   }
 }
 
-const AUDIT_LABEL = { 'advance.close': 'סגירת מקדמה', 'advisor.send': 'שליחת מכתב לרשות', 'bank.import': 'ייבוא תנועות בנק', 'bkmv.import': 'ייבוא מבנה אחיד', 'company.create': 'פתיחת חברה', 'company.update': 'עדכון פרטי חברה', 'document.create': 'הפקת מסמך', 'document.delete': 'מחיקת מסמך', 'document.cancel': 'ביטול קבלה', 'opening.manual': 'יתרות פתיחה', 'document.import': 'ייבוא מסמך', 'employee.agreement': 'הסכם עובד', 'entry.delete': 'מחיקת פקודת יומן', 'filing.reopen': 'פתיחה מחדש של דיווח', 'filing.status': 'עדכון מצב דיווח', 'payroll.post': 'רישום שכר', 'payroll.unpost': 'ביטול רישום שכר', 'proposal.approved': 'לקוח אישר הצעה', 'related.opening': 'יתרת פתיחה לצד קשור', 'reminder.auto': 'תזכורת תשלום נשלחה', 'user.create': 'משתמש חדש', 'mail.oauth': 'חיבור תיבת מייל בלחיצה', 'user.forgot': 'בקשת איפוס סיסמה', 'user.recover': 'שחזור כניסת מנהל', 'user.reset': 'איפוס סיסמה', 'user.update': 'עדכון משתמש', 'vat.close': 'סגירת תקופת מע"מ' };
+const AUDIT_LABEL = { 'advance.close': 'סגירת מקדמה', 'advisor.send': 'שליחת מכתב לרשות', 'bank.import': 'ייבוא תנועות בנק', 'bkmv.import': 'ייבוא מבנה אחיד', 'company.create': 'פתיחת חברה', 'company.update': 'עדכון פרטי חברה', 'document.create': 'הפקת מסמך', 'document.delete': 'מחיקת מסמך', 'document.cancel': 'ביטול קבלה', 'opening.manual': 'יתרות פתיחה', 'document.import': 'ייבוא מסמך', 'employee.agreement': 'הסכם עובד', 'entry.delete': 'מחיקת פקודת יומן', 'filing.reopen': 'פתיחה מחדש של דיווח', 'filing.status': 'עדכון מצב דיווח', 'payroll.post': 'רישום שכר', 'payroll.unpost': 'ביטול רישום שכר', 'proposal.approved': 'לקוח אישר הצעה', 'related.opening': 'יתרת פתיחה לצד קשור', 'reminder.auto': 'תזכורת תשלום נשלחה', 'user.create': 'משתמש חדש', 'mail.oauth': 'חיבור תיבת מייל בלחיצה', 'backup.drive': 'חיבור גיבוי ל-Google Drive', 'backup.run': 'גיבוי ידני לדרייב', 'backup.off': 'ניתוק גיבוי לדרייב', 'user.forgot': 'בקשת איפוס סיסמה', 'user.recover': 'שחזור כניסת מנהל', 'user.reset': 'איפוס סיסמה', 'user.update': 'עדכון משתמש', 'vat.close': 'סגירת תקופת מע"מ' };
 const AUDIT_FIELD = { kind: (v) => KIND_LABEL[v] || v, number: (v) => v ? 'מס׳ ' + v : '', total: (v) => typeof v === 'number' ? (v / 100).toLocaleString('he-IL', { minimumFractionDigits: 2 }) + ' ₪' : '', name: (v) => v, username: (v) => 'משתמש ' + v, period: (v) => 'תקופה ' + v, gross: (v) => 'ברוטו ' + (v / 100).toLocaleString('he-IL') + ' ₪', count: (v) => v + ' שורות', status: (v) => v };
 function auditText(details) { if (!details) return ''; let o; try { o = typeof details === 'string' ? JSON.parse(details) : details; } catch { return String(details); } if (!o || typeof o !== 'object') return String(o);
   return Object.entries(o).filter(([k, v]) => v != null && k !== 'id' && AUDIT_FIELD[k]).map(([k, v]) => AUDIT_FIELD[k](v)).filter(Boolean).join(' · '); }

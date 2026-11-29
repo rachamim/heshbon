@@ -21,6 +21,9 @@ const PROVIDERS = {
   },
 };
 
+// גיבוי ל-Google Drive: גישה רק לקבצים שהתוכנה עצמה יוצרת (drive.file), לא לשאר הדרייב
+const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file openid email';
+
 let DB = null;
 const pending = new Map(); // state → { user_id, company_id, created }
 const cache = new Map();   // connection id → { token, exp }
@@ -29,12 +32,13 @@ function init(db) { DB = db; }
 function enabled() { return Object.fromEntries(Object.entries(PROVIDERS).map(([k, p]) => [k, !!(p.id() && p.secret())])); }
 const redirectUri = (base, provider) => `${base.replace(/\/$/, '')}/oauth/${provider}/callback`;
 
-function startUrl(provider, base, { user_id, company_id } = {}) {
+function startUrl(provider, base, { user_id, company_id, purpose } = {}) {
   const p = PROVIDERS[provider]; if (!p || !p.id()) throw Object.assign(new Error('החיבור בלחיצה עוד לא הופעל בשרת הזה'), { status: 400 });
+  if (purpose === 'drive' && provider !== 'google') throw Object.assign(new Error('גיבוי חיצוני זמין כרגע רק ל-Google Drive'), { status: 400 });
   const state = crypto.randomBytes(18).toString('hex');
-  pending.set(state, { user_id, company_id: company_id || null, base, created: Date.now() });
+  pending.set(state, { user_id, company_id: company_id || null, base, purpose: purpose || 'mail', created: Date.now() });
   for (const [k, v] of pending) if (Date.now() - v.created > 15 * 60e3) pending.delete(k);
-  const q = new URLSearchParams({ client_id: p.id(), redirect_uri: redirectUri(base, provider), response_type: 'code', scope: p.scope, state, ...p.extra });
+  const q = new URLSearchParams({ client_id: p.id(), redirect_uri: redirectUri(base, provider), response_type: 'code', scope: purpose === 'drive' ? DRIVE_SCOPE : p.scope, state, ...p.extra });
   return `${p.auth}?${q}`;
 }
 
@@ -53,12 +57,18 @@ function emailFrom(idToken) {
 // החזרה מהספק: מחליפים קוד בטוקן ושומרים חיבור מייל
 async function callback(db, provider, { code, state, error }) {
   const p = PROVIDERS[provider]; const st = pending.get(state); pending.delete(state);
-  if (error) throw Object.assign(new Error(error === 'access_denied' ? 'החיבור בוטל' : error), { status: 400 });
-  if (!p || !st) throw Object.assign(new Error('הקישור פג — מתחילים שוב מ"חיבורים"'), { status: 400 });
-  const t = await tokenCall(p, { grant_type: 'authorization_code', code, redirect_uri: redirectUri(st.base, provider) });
-  if (!t.refresh_token) throw Object.assign(new Error('הספק לא החזיר הרשאה קבועה. מנתקים את "קולמוס" בהגדרות החשבון ומתחברים שוב.'), { status: 400 });
+  const purpose = st?.purpose || 'mail';
+  const fail = (m) => Object.assign(new Error(m), { status: 400, purpose });
+  if (error) throw fail(error === 'access_denied' ? 'החיבור בוטל' : error);
+  if (!p || !st) throw fail('הקישור פג — מתחילים שוב');
+  const t = await tokenCall(p, { grant_type: 'authorization_code', code, redirect_uri: redirectUri(st.base, provider) }).catch(e => { e.purpose = purpose; throw e; });
+  if (!t.refresh_token) throw fail('הספק לא החזיר הרשאה קבועה. מנתקים את "קולמוס" בהגדרות החשבון ומתחברים שוב.');
   const email = emailFrom(t.id_token);
-  if (!email) throw Object.assign(new Error('לא התקבלה כתובת המייל מהספק'), { status: 400 });
+  if (!email) throw fail('לא התקבלה כתובת המייל מהספק');
+  if (purpose === 'drive') {
+    if (!String(t.scope || '').includes('drive.file')) throw fail('לא סומנה ההרשאה לשמור קבצים בדרייב. מתחברים שוב ומסמנים אותה.');
+    return { purpose, email, base: st.base, refresh_token: t.refresh_token };
+  }
   const since = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
   const cur = db.prepare(`SELECT * FROM connections WHERE type = 'imap' AND json_extract(config, '$.user') = ?`).get(email);
   const base = cur ? JSON.parse(cur.config || '{}') : { folder: 'INBOX', since, company_id: st.company_id };
@@ -84,4 +94,12 @@ async function accessToken(connId, oauth) {
   return t.access_token;
 }
 
-module.exports = { PROVIDERS, init, enabled, startUrl, callback, accessToken, redirectUri };
+// טוקן גישה לדרייב מהרשאה קבועה
+async function driveToken(refresh_token) {
+  const c = cache.get('drive'); if (c && c.rt === refresh_token && c.exp > Date.now()) return c.token;
+  const t = await tokenCall(PROVIDERS.google, { grant_type: 'refresh_token', refresh_token });
+  cache.set('drive', { rt: refresh_token, token: t.access_token, exp: Date.now() + (Number(t.expires_in || 3000) - 120) * 1000 });
+  return t.access_token;
+}
+
+module.exports = { PROVIDERS, DRIVE_SCOPE, init, enabled, startUrl, callback, accessToken, driveToken, redirectUri };

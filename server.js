@@ -87,10 +87,18 @@ function createApp(db) {
 <h2>יצירת קשר</h2><p>rami.damri@gmail.com</p></body></html>`));
   // חיבור מייל בלחיצה (OAuth): החזרה מ-Google / Microsoft
   const OA = require('./src/oauth'); OA.init(db);
+  const OS = require('./src/offsite'); OS.ensure(db);
   const reqBase = (req) => process.env.PUBLIC_URL || `${req.headers['x-forwarded-proto'] || req.protocol}://${req.headers['x-forwarded-host'] || req.get('host')}`;
   app.get('/oauth/:provider/callback', async (req, res) => {
-    try { const r = await OA.callback(db, req.params.provider, req.query); DB.audit(db, null, 'mail.oauth', { email: r.email }); res.redirect(`/#/connections?oauth=ok&mail=${encodeURIComponent(r.email)}`); }
-    catch (e) { res.redirect(`/#/connections?oauth=err&msg=${encodeURIComponent(e.message)}`); }
+    try {
+      const r = await OA.callback(db, req.params.provider, req.query);
+      if (r.purpose === 'drive') {
+        OS.connect(db, r, r.base); DB.audit(db, null, 'backup.drive', { email: r.email });
+        OS.run(db, FILES).catch(e => console.error('גיבוי לדרייב נכשל:', e.message));
+        return res.redirect(`/#/settings?t=system&drive=ok`);
+      }
+      DB.audit(db, null, 'mail.oauth', { email: r.email }); res.redirect(`/#/connections?oauth=ok&mail=${encodeURIComponent(r.email)}`);
+    } catch (e) { res.redirect(e.purpose === 'drive' ? `/#/settings?t=system&drive=err&msg=${encodeURIComponent(e.message)}` : `/#/connections?oauth=err&msg=${encodeURIComponent(e.message)}`); }
   });
   app.get('/api/session', (req, res) => { const u = userOf(req); if (u) setSid(res, cookieToken(req));
     if (u && CLOUD && !process.env.PUBLIC_URL) { const b = `${req.headers['x-forwarded-proto'] || req.protocol}://${req.headers['x-forwarded-host'] || req.get('host')}`; if (getSetting('public_base') !== b) setSetting('public_base', b); } res.json({ authed: !!u, user: pub(u), needsSetup: !hasUsers(), cloud: CLOUD }); });
@@ -261,7 +269,8 @@ function createApp(db) {
     const arrangements = companies.flatMap(c => ARRd.upcoming(db, c.id, in30).map(p => ({ ...p, company: c.name, label: ARRd.label(p), overdue: p.due_date < today })));
     const ASd = require('./src/assets'); ASd.ensure(db);
     const fixedReminders = companies.flatMap(c => ASd.reminders(db, c.id).map(r => ({ ...r, company: c.name, company_id: c.id })));
-    return { today, companies, arrangements, fixedReminders, deadlines: T.deadlines(db, { today, monthsBack: 12 }).filter(d => !d.company_id || canSee(req, d.company_id)).filter(d => d.status === 'open' && (d.overdue || (d.days_left != null && d.days_left <= 21) || d.days_left == null)) };
+    const backup = req.user.role === 'admin' ? (({ connected, stale, last_err }) => ({ connected, stale, last_err }))(OS.status(db)) : null;
+    return { today, companies, arrangements, fixedReminders, backup, deadlines: T.deadlines(db, { today, monthsBack: 12 }).filter(d => !d.company_id || canSee(req, d.company_id)).filter(d => d.status === 'open' && (d.overdue || (d.days_left != null && d.days_left <= 21) || d.days_left == null)) };
   }));
 
   // ---------- חשבונות ----------
@@ -804,6 +813,7 @@ function createApp(db) {
       try { await IN.extractPending(db, FILES, AI); } catch { }
     };
     setTimeout(tick, 15000); setInterval(tick, 10 * 60 * 1000);
+    OS.schedule(db, FILES);
     // משימות יומיות: חשבוניות חוזרות, תזכורות תשלום, חבילה לרו"ח — פעם ביום ב-08:00 לפי שעון ישראל
     let lastDay = null;
     // מרכז לקוחות: דופק, בקשות שלא הגיעו, תשובות ומתגים — אחרי ההפעלה וכל 3 שעות
@@ -995,6 +1005,11 @@ function createApp(db) {
   app.get('/api/taxparams/:year', h((req) => taxparams.get(db, Number(req.params.year))));
   app.put('/api/taxparams/:year', h((req) => { adminOnly(req); taxparams.save(db, Number(req.params.year), req.body); return { ok: true }; }));
   app.get('/api/audit', h((req) => adminOnly(req) || db.prepare('SELECT a.*, c.name AS company FROM audit_log a LEFT JOIN companies c ON c.id = a.company_id ORDER BY a.id DESC LIMIT 300').all()));
+  // גיבוי מחוץ לשרת (Google Drive)
+  app.get('/api/offsite', h((req) => { adminOnly(req); return { ...OS.status(db), available: !!OA.enabled().google }; }));
+  app.post('/api/offsite/start', h((req) => { adminOnly(req); return { url: OA.startUrl('google', reqBase(req), { user_id: req.user.id, purpose: 'drive' }) }; }));
+  app.post('/api/offsite/run', h(async (req) => { adminOnly(req); const r = await OS.run(db, FILES).catch(e => { throw Object.assign(e, { status: 400 }); }); DB.audit(db, null, 'backup.run', { size: r.size, files: r.files }); return r; }));
+  app.delete('/api/offsite', h((req) => { adminOnly(req); OS.disconnect(db); DB.audit(db, null, 'backup.off', {}); return { ok: true }; }));
   app.get('/api/backup', (req, res) => {
     if (req.user.role !== 'admin') return res.status(403).json({ error: 'רק מנהל יכול להוריד גיבוי' });
     const file = path.join(require('os').tmpdir(), `heshbon-backup-${Date.now()}.db`);
