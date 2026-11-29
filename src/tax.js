@@ -105,7 +105,7 @@ function reopenFiling(db, companyId, kind, period) {
   const f = db.prepare('SELECT * FROM filings WHERE company_id = ? AND kind = ? AND period = ?').get(companyId, kind, period);
   if (!f) throw L.httpErr(404, 'דיווח לא נמצא');
   const tx = db.transaction(() => {
-    if (f.entry_id) L.deleteEntry(db, f.entry_id);
+    if (f.entry_id) L.deleteEntry(db, f.entry_id, { force: true });
     db.prepare('DELETE FROM filings WHERE id = ?').run(f.id);
     audit(db, companyId, 'filing.reopen', { kind, period });
   });

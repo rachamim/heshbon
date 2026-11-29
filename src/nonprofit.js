@@ -31,6 +31,7 @@ const isNonprofit = (db, cid) => (db.prepare('SELECT entity_type FROM companies 
 function ensureAccounts(db, cid) {
   const ins = db.prepare('INSERT INTO accounts(company_id, code, name, type, role, group_name, taxable) VALUES (?,?,?,?,?,?,0)');
   for (const [code, name, type, role, group] of NP_ACCOUNTS) if (!L.accountByCode(db, cid, code)) ins.run(cid, code, name, type, role, group);
+  db.prepare(`UPDATE accounts SET taxable = 0 WHERE company_id = ? AND type = 'income'`).run(cid);
   db.prepare(`UPDATE accounts SET name = 'הכנסות מפעילות (כללי)' WHERE company_id = ? AND role = 'sales' AND name = 'הכנסות ממכירות ושירותים'`).run(cid);
 }
 

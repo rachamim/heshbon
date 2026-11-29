@@ -43,6 +43,7 @@ function save(db, cid, b, id) {
     installments: Number(b.installments) || 0, installment_amount: ag(b.installment_amount), first_date: b.first_date || null,
     method: METHODS[b.method] ? b.method : null, conditions: b.conditions || null, notes: b.notes || null,
   };
+  if (a.total_debt < 0 || a.installment_amount < 0 || a.down_payment < 0) throw Object.assign(new Error('סכום שלילי לא תקין'), { status: 400 });
   if (!a.total_debt && !a.installment_amount) throw Object.assign(new Error('חסר סכום החוב או סכום התשלום'), { status: 400 });
   if (!a.total_debt) a.total_debt = a.down_payment + a.installment_amount * a.installments;
   if (id) {
@@ -59,6 +60,9 @@ function save(db, cid, b, id) {
   db.prepare('DELETE FROM arrangement_payments WHERE arrangement_id = ?').run(id);
   const ins = db.prepare('INSERT INTO arrangement_payments(arrangement_id, n, due_date, amount, paid_date, note) VALUES (?,?,?,?,?,?)');
   for (const p of schedule(a)) ins.run(id, p.n, p.due_date, p.amount, paid[p.n]?.paid_date || null, paid[p.n]?.note || null);
+  // מצב מחושב מחדש: אחרי עריכה שהוסיפה תשלומים ההסדר חוזר להיות פעיל
+  const open = db.prepare('SELECT COUNT(*) n FROM arrangement_payments WHERE arrangement_id = ? AND paid_date IS NULL').get(id).n;
+  db.prepare(`UPDATE tax_arrangements SET status = ? WHERE id = ? AND status IN ('active','done')`).run(open ? 'active' : 'done', id);
   return { id };
 }
 
@@ -67,7 +71,10 @@ function list(db, cid) {
     const pays = db.prepare('SELECT * FROM arrangement_payments WHERE arrangement_id = ? ORDER BY n').all(a.id);
     const paid = pays.filter(p => p.paid_date).reduce((s, p) => s + p.amount, 0);
     const next = pays.find(p => !p.paid_date);
-    return { ...a, payments: pays, paid, remaining: pays.reduce((s, p) => s + p.amount, 0) - paid, next, method_label: METHODS[a.method] || '' };
+    const scheduled = pays.reduce((s, p) => s + p.amount, 0);
+    // "נשאר" = החוב פחות מה ששולם; אם הלוח לא מכסה את החוב — מסמנים פער
+    const gap = a.total_debt && Math.abs(a.total_debt - scheduled) > 100 ? a.total_debt - scheduled : 0;
+    return { ...a, payments: pays, paid, scheduled, gap, remaining: Math.max(0, (a.total_debt || scheduled) - paid), next, method_label: METHODS[a.method] || '' };
   });
 }
 function setPaid(db, cid, pid, paid) {

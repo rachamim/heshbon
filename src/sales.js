@@ -87,7 +87,7 @@ function shareHtml(db, t) {
   if (!d) return null;
   const co = d.company, s = companySettings(db, co.id);
   const open = d.source === 'doc' ? d.total - (d.paid_amount || 0) : d.total;
-  const canApprove = d.source === 'proposal' && d.kind === 'quote' && d.status === 'open';
+  const canApprove = d.source === 'proposal' && d.kind === 'quote' && d.status === 'open' && !(d.valid_until && d.valid_until < today());
   return `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(d.label)} ${esc(d.number || '')} · ${esc(co.name)}</title><style>
 body{font-family:Arial,Helvetica,sans-serif;background:#f3f5f8;margin:0;padding:18px;color:#1c2633}.doc{max-width:760px;margin:auto;background:#fff;border-radius:10px;padding:28px;box-shadow:0 2px 12px rgba(0,0,0,.08)}
@@ -197,11 +197,13 @@ function nextProposalNumber(db, cid, kind) {
   return String((r.n || 0) + 1);
 }
 function saveProposal(db, cid, p) {
-  if (!p.date) throw L.httpErr(400, 'חובה תאריך');
+  if (!p.date || !L.validDate(p.date)) throw L.httpErr(400, 'חובה תאריך תקין');
+  if (p.valid_until && !L.validDate(p.valid_until)) throw L.httpErr(400, 'תאריך תוקף לא תקין');
   if (!p.contact_name) throw L.httpErr(400, 'חובה לקוח');
   const kind = p.kind === 'demand' ? 'demand' : 'quote';
   const { lines, net, vat, total, vatRate } = computeProposal(db, p);
-  if (total <= 0) throw L.httpErr(400, 'סכום חייב להיות חיובי');
+  if (!Number.isFinite(total) || total <= 0) throw L.httpErr(400, 'סכום חייב להיות חיובי — כמות ומחיר במספרים');
+  if (total > 1e11) throw L.httpErr(400, 'הסכום גבוה מדי');
   let c = db.prepare('SELECT * FROM contacts WHERE company_id = ? AND name = ?').get(cid, p.contact_name.trim());
   if (!c) { const r = db.prepare('INSERT INTO contacts(company_id, kind, name, tax_id) VALUES (?,?,?,?)').run(cid, 'customer', p.contact_name.trim(), p.contact_tax_id || null); c = { id: Number(r.lastInsertRowid), tax_id: p.contact_tax_id }; }
   const r = db.prepare(`INSERT INTO proposals(company_id, kind, number, date, valid_until, contact_id, contact_name, contact_tax_id, description, lines, vat_exempt, net, vat, total, vat_rate, share_token)
@@ -213,6 +215,7 @@ function convertProposal(db, D, cid, id, kind = 'sale_invoice') {
   const p = db.prepare('SELECT * FROM proposals WHERE id = ? AND company_id = ?').get(id, cid);
   if (!p) throw L.httpErr(404, 'לא נמצא');
   if (p.document_id) throw L.httpErr(400, 'כבר הופקה ממנה חשבונית');
+  if (p.status === 'cancelled') throw L.httpErr(400, 'ההצעה בוטלה');
   const docId = D.createDocument(db, cid, { kind, date: today(), contact_id: p.contact_id, contact_name: p.contact_name, contact_tax_id: p.contact_tax_id,
     description: p.description, lines: JSON.parse(p.lines || '[]'), vat_exempt: !!p.vat_exempt, payment_method: kind === 'sale_invoice_receipt' ? 'transfer' : undefined });
   const did = typeof docId === 'object' ? docId.id : docId;

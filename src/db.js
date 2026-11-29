@@ -447,6 +447,8 @@ function open(file) {
   { const uc = db.prepare('PRAGMA table_info(users)').all().map(c => c.name); if (!uc.includes('email')) db.exec('ALTER TABLE users ADD COLUMN email TEXT'); }
   db.exec(`CREATE TABLE IF NOT EXISTS password_resets (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0)`);
   if (!cols.includes('entity_type')) db.exec("ALTER TABLE companies ADD COLUMN entity_type TEXT NOT NULL DEFAULT 'company'");
+  db.exec(`UPDATE accounts SET type = 'liability' WHERE role = 'suspense' AND type = 'other'`);
+  db.exec(`UPDATE accounts SET taxable = 0 WHERE type = 'income' AND taxable = 1 AND company_id IN (SELECT id FROM companies WHERE entity_type = 'nonprofit')`);
   if (!docCols.includes('project')) db.exec('ALTER TABLE documents ADD COLUMN project TEXT');
   if (!docCols.includes('invoice_link')) db.exec('ALTER TABLE documents ADD COLUMN invoice_link INTEGER NOT NULL DEFAULT 0');
   if (!docCols.includes('reminders')) db.exec('ALTER TABLE documents ADD COLUMN reminders INTEGER NOT NULL DEFAULT 0');

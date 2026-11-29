@@ -2,6 +2,18 @@
 const { audit } = require('./db');
 
 // עזר: שקלים <-> אגורות
+// תאריך אמיתי בפורמט YYYY-MM-DD (לא 2026-13-45)
+const validDate = (s) => { if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false; const d = new Date(s + 'T00:00:00Z'); return !isNaN(d) && d.toISOString().slice(0, 10) === s; };
+// תקופת מע"מ שכבר דווחה: פקודה שנוגעת במע"מ או בהכנסות לא נרשמת ולא נמחקת בתוכה
+function lockedPeriod(db, companyId, date, accountIds) {
+  if (!accountIds.length) return null;
+  const touches = db.prepare(`SELECT COUNT(*) n FROM accounts WHERE id IN (${accountIds.map(() => '?').join(',')}) AND (role IN ('vat_out','vat_in','vat_in_assets') OR type = 'income')`).get(...accountIds).n;
+  if (!touches) return null;
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId); if (!company) return null;
+  const p = require('./tax').periodFor(company, date.slice(0, 7));
+  const f = db.prepare(`SELECT 1 FROM filings WHERE company_id = ? AND kind = 'vat' AND period = ? AND status = 'filed'`).get(companyId, p.key);
+  return f ? p : null;
+}
 const toAg = (v) => Math.round(Number(String(v ?? 0).replace(/[,₪\s]/g, '')) * 100) || 0;
 const fromAg = (a) => Math.round(a) / 100;
 
@@ -70,7 +82,7 @@ const DEFAULT_ACCOUNTS = [
   ['8020', 'הפרשי שער', 'finance', null, 'מימון'],
   // אחר
   ['9000', 'הוצאות לא מוכרות', 'other', 'nondeductible', 'הוצאות לא מוכרות'],
-  ['9900', 'מעבר - לבירור', 'other', 'suspense', 'לבירור'],
+  ['9900', 'מעבר - לבירור', 'liability', 'suspense', 'לבירור'],
 ];
 
 const TYPE_LABELS = { asset: 'נכסים', liability: 'התחייבויות', equity: 'הון', income: 'הכנסות', cogs: 'עלות המכירות', expense: 'הוצאות', finance: 'מימון', other: 'אחר' };
@@ -88,7 +100,7 @@ function createCompany(db, data) {
     const id = r.lastInsertRowid;
     if (data.withDefaultAccounts !== false) {
       const ins = db.prepare('INSERT INTO accounts(company_id, code, name, type, role, group_name, taxable) VALUES (?,?,?,?,?,?,?)');
-      for (const [code, name, type, role, group] of DEFAULT_ACCOUNTS) ins.run(id, code, name, type, role, group, role === 'sales_exempt' ? 0 : 1);
+      for (const [code, name, type, role, group] of DEFAULT_ACCOUNTS) ins.run(id, code, name, type, role, group, role === 'sales_exempt' || code === '4900' ? 0 : 1);
     }
     if (data.entity_type === 'nonprofit' && data.withDefaultAccounts !== false) require('./nonprofit').applyType(db, Number(id));
     audit(db, id, 'company.create', { name: data.name });
@@ -129,11 +141,13 @@ function createAccount(db, companyId, data) {
 
 // רישום פקודת יומן. lines: [{account_id, debit, credit, memo}] בסכומים באגורות.
 function postEntry(db, companyId, { date, ref, description, source = 'manual', source_id = null, lines }) {
-  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw httpErr(400, 'תאריך לא תקין');
+  if (!validDate(date)) throw httpErr(400, 'תאריך לא תקין');
   const clean = (lines || []).map(l => ({
     account_id: Number(l.account_id), debit: Math.round(l.debit || 0), credit: Math.round(l.credit || 0), memo: l.memo || null
   })).filter(l => l.debit || l.credit);
   if (clean.length < 2) throw httpErr(400, 'פקודת יומן צריכה לפחות שתי שורות');
+  if (!['vat', 'advance', 'opening'].includes(source)) { const p = lockedPeriod(db, companyId, date, [...new Set(clean.map(l => l.account_id))]);
+    if (p) throw httpErr(400, `תקופת המע"מ ${p.label} כבר דווחה, ולכן אי אפשר לרשום בה. חשבונית ספק שהגיעה באיחור — רושמים בתאריך של התקופה הפתוחה (מותר לקזז עד 6 חודשים). לתיקון התקופה עצמה — פותחים אותה מחדש במסך מע"מ.`); }
   for (const l of clean) {
     if (l.debit < 0 || l.credit < 0) { // סכום שלילי הופך צד
       const d = l.debit, c = l.credit; l.debit = Math.max(0, d) + Math.max(0, -c); l.credit = Math.max(0, c) + Math.max(0, -d);
@@ -153,7 +167,10 @@ function postEntry(db, companyId, { date, ref, description, source = 'manual', s
   return tx();
 }
 
-function deleteEntry(db, entryId) {
+function deleteEntry(db, entryId, { force = false } = {}) {
+  if (!force) { const e = db.prepare('SELECT company_id, date, source FROM journal_entries WHERE id = ?').get(entryId);
+    if (e && !['vat', 'advance'].includes(e.source)) { const ids = db.prepare('SELECT account_id FROM journal_lines WHERE entry_id = ?').all(entryId).map(r => r.account_id);
+      const p = lockedPeriod(db, e.company_id, e.date, ids); if (p) throw httpErr(400, `תקופת המע"מ ${p.label} כבר דווחה. כדי לשנות בה משהו, פותחים אותה מחדש במסך מע"מ (ומגישים דוח מתקן).`); } }
   // ניתוק הפניות לפני מחיקה
   for (const t of ['documents', 'bank_txns', 'payroll_runs', 'filings']) db.prepare(`UPDATE ${t} SET entry_id = NULL WHERE entry_id = ?`).run(entryId);
   db.prepare('DELETE FROM journal_entries WHERE id = ?').run(entryId);
@@ -240,7 +257,7 @@ function balanceOf(db, accountId, to) {
 }
 
 module.exports = {
-  toAg, fromAg, httpErr, DEFAULT_ACCOUNTS, TYPE_LABELS,
+  toAg, fromAg, httpErr, validDate, lockedPeriod, DEFAULT_ACCOUNTS, TYPE_LABELS,
   createCompany, updateCompany, accountByRole, accountByCode, createAccount,
   postEntry, deleteEntry, getEntry, listEntries, trialBalance, profitAndLoss, ledgerCard, balanceOf
 };

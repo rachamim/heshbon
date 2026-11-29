@@ -60,14 +60,18 @@ function computeAmounts(d, vatRate) {
 function createDocument(db, companyId, d) {
   const kind = d.kind;
   if (!KINDS[kind]) throw L.httpErr(400, 'סוג מסמך לא מוכר');
-  if (!d.date) throw L.httpErr(400, 'חובה תאריך');
+  if (!d.date || !L.validDate(d.date)) throw L.httpErr(400, 'חובה תאריך תקין');
   const NP = require('./nonprofit'); NP.checkDocument(db, companyId, kind);
   const nonprofit = NP.isNonprofit(db, companyId);
   const params = taxparams.get(db, Number(d.date.slice(0, 4)));
   const exempt = d.vat_exempt === true || d.vat_exempt === 1 || d.vat_exempt === '1';
   const vatRate = kind === 'sale_receipt' ? 0 : (exempt ? 0 : Number(d.vat_rate ?? params.vatRate));
+  if (!Number.isFinite(vatRate) || vatRate < 0 || vatRate > 100) throw L.httpErr(400, 'שיעור מע"מ לא תקין');
+  if (Array.isArray(d.lines)) for (const l of d.lines) if (!Number.isFinite(Number(l.quantity ?? 1)) || !Number.isFinite(Number(String(l.unit_price ?? 0).replace(/[,₪\s]/g, '')))) throw L.httpErr(400, 'כמות ומחיר חייבים להיות מספרים');
   const { net, vat, total } = computeAmounts(d, vatRate);
-  if (total <= 0) throw L.httpErr(400, 'סכום המסמך חייב להיות חיובי');
+  if (!Number.isFinite(total) || total <= 0) throw L.httpErr(400, 'סכום המסמך חייב להיות חיובי');
+  if (total > 1e11) throw L.httpErr(400, 'הסכום גבוה מדי — בדוק שלא הודבק מספר שגוי');
+  if (net < 0 || vat < 0) throw L.httpErr(400, 'סכום לפני מע"מ ומע"מ לא יכולים להיות שליליים');
 
   let contactId = d.contact_id ? Number(d.contact_id) : null;
   let contact = contactId ? db.prepare('SELECT * FROM contacts WHERE id = ? AND company_id = ?').get(contactId, companyId) : null;
@@ -86,7 +90,18 @@ function createDocument(db, companyId, d) {
     warnings.push(`החשבונית מעל ${allocationThreshold(d.date).toLocaleString('he-IL')} ₪ לפני מע"מ. אם הלקוח עוסק מורשה, צריך מספר הקצאה מרשות המסים (אפשר להוסיף אחר כך).`);
   }
 
-  const number = d.number || (KINDS[kind].side === 'sale' ? String(nextNumber(db, companyId, kind)) : null);
+  if (d.number && KINDS[kind].side === 'sale' && db.prepare('SELECT 1 FROM documents WHERE company_id = ? AND kind = ? AND number = ?').get(companyId, kind, String(d.number)))
+    throw L.httpErr(400, `כבר קיים ${KINDS[kind].label} מספר ${d.number}`);
+  let number = d.number || (KINDS[kind].side === 'sale' ? String(nextNumber(db, companyId, kind)) : null);
+  // מספור אוטומטי לא מדלג על מספר שכבר תפוס (למשל אחרי ייבוא)
+  if (!d.number && KINDS[kind].side === 'sale') while (db.prepare('SELECT 1 FROM documents WHERE company_id = ? AND kind = ? AND number = ?').get(companyId, kind, number)) number = String(Number(number) + 1);
+  // קבלה על חשבון חשבונית: רק חשבונית מס של אותה חברה ואותו לקוח
+  if (kind === 'sale_receipt' && d.invoice_id) {
+    const inv = db.prepare('SELECT * FROM documents WHERE id = ? AND company_id = ?').get(Number(d.invoice_id), companyId);
+    if (!inv || inv.kind !== 'sale_invoice') throw L.httpErr(400, 'החשבונית לא נמצאה בחברה הזו');
+    if (contactId && inv.contact_id && inv.contact_id !== contactId) throw L.httpErr(400, 'החשבונית שייכת ללקוח אחר');
+    const left = inv.total - inv.paid_amount; if (total > left) warnings.push(`הקבלה גבוהה ב־${L.fromAg(total - left).toLocaleString('he-IL')} ₪ מהיתרה בחשבונית. העודף נרשם כזכות ללקוח.`);
+  }
   // מלכ"ר לא מקזז מע"מ תשומות — כל הסכום הוא הוצאה
   const vatDeductible = KINDS[kind].side === 'purchase' ? (nonprofit ? 0 : Number(d.vat_deductible_pct ?? 100)) : 100;
   // קבלה של עמותה שלא על חשבון חשבונית = הכנסה ישירה (דמי חבר, רישום, תרומה...)
@@ -94,6 +109,7 @@ function createDocument(db, companyId, d) {
 
   const tx = db.transaction(() => {
     let accountId = d.account_id ? Number(d.account_id) : null;
+    if (!accountId && d.is_asset && KINDS[kind].side === 'purchase') accountId = L.accountByRole(db, companyId, 'fixed_assets').id;
     if (!accountId) {
       if (KINDS[kind].side === 'sale') accountId = L.accountByRole(db, companyId, exempt ? 'sales_exempt' : 'sales').id;
       else accountId = (contact && contact.default_account_id) || L.accountByRole(db, companyId, 'purchases').id;
@@ -128,7 +144,7 @@ function createDocument(db, companyId, d) {
       source: 'document', source_id: docId, lines
     });
     db.prepare('UPDATE documents SET entry_id = ? WHERE id = ?').run(entryId, docId);
-    if (kind === 'sale_receipt' && d.invoice_id) applyPayment(db, Number(d.invoice_id), total);
+    if (kind === 'sale_receipt' && d.invoice_id) applyPayment(db, Number(d.invoice_id), total, companyId);
     audit(db, companyId, 'document.create', { id: docId, kind, number, total });
     return docId;
   });
@@ -150,7 +166,7 @@ function journalLinesFor(db, companyId, { kind, net, vat, total, accountId, vatD
       return [{ account_id: paymentAccount(db, companyId, method, bankAccountId), debit: total }, { account_id: role('customers'), credit: total }];
     case 'purchase_invoice':
     case 'purchase_credit': {
-      const deductible = Math.round(vat * vatDeductible / 100);
+      const deductible = vatPart(vat, vatDeductible);
       const lines = [
         { account_id: accountId, debit: net + (vat - deductible) },
         { account_id: role(isAsset ? 'vat_in_assets' : 'vat_in'), debit: deductible },
@@ -162,8 +178,11 @@ function journalLinesFor(db, companyId, { kind, net, vat, total, accountId, vatD
   }
 }
 
-function applyPayment(db, docId, amount) {
-  const doc = db.prepare('SELECT * FROM documents WHERE id = ?').get(docId);
+// קיזוז חלקי: "2/3" מחושב כשני שלישים בדיוק ולא 66.67%
+function vatPart(vat, pct) { pct = Number(pct); if (Math.abs(pct - 66.67) < 0.01 || Math.abs(pct - 66.66) < 0.01) return Math.round(vat * 2 / 3); return Math.round(vat * pct / 100); }
+
+function applyPayment(db, docId, amount, companyId) {
+  const doc = companyId ? db.prepare('SELECT * FROM documents WHERE id = ? AND company_id = ?').get(docId, companyId) : db.prepare('SELECT * FROM documents WHERE id = ?').get(docId);
   if (!doc) return;
   const paid = Math.min(doc.total, doc.paid_amount + amount);
   db.prepare('UPDATE documents SET paid_amount = ?, status = ? WHERE id = ?').run(paid, paid >= doc.total ? 'paid' : 'open', docId);
@@ -210,4 +229,4 @@ function openBalances(db, companyId, side) {
     .all(companyId, side === 'sale' ? 'sale_invoice' : 'purchase_invoice');
 }
 
-module.exports = { KINDS, allocationThreshold, createDocument, cancelDocument, listDocuments, getDocument, nextNumber, setSequence, applyPayment, openBalances, paymentAccount };
+module.exports = { vatPart, KINDS, allocationThreshold, createDocument, cancelDocument, listDocuments, getDocument, nextNumber, setSequence, applyPayment, openBalances, paymentAccount };

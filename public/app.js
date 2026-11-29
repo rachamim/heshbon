@@ -17,11 +17,13 @@ const prevMonth = (ym) => { let [y, m] = ym.split('-').map(Number); m--; if (!m)
 const fmtDate = (d) => d ? d.split('-').reverse().join('/') : '';
 const pct = (v) => `${Number(v || 0).toLocaleString('he-IL')}%`;
 
+let _inflight = 0; const _busy = new Set();
 async function api(url, opts = {}) {
   const o = { method: opts.method || 'GET', headers: {} };
   if (opts.body instanceof FormData) o.body = opts.body;
   else if (opts.body !== undefined) { o.body = JSON.stringify(opts.body); o.headers['Content-Type'] = 'application/json'; }
-  const r = await fetch(url, o);
+  const write = o.method !== 'GET'; if (write) _inflight++;
+  let r; try { r = await fetch(url, o); } finally { if (write && --_inflight <= 0) { _inflight = 0; setTimeout(() => _busy.clear(), 300); } }
   let data = null; try { data = await r.json(); } catch { }
   if (r.status === 401 && !url.includes('/login')) { state.authed = false; render(); throw new Error('נדרשת כניסה'); }
   if (!r.ok) { const err = new Error((data && data.error) || `שגיאה ${r.status}`); err.data = data; throw err; }
@@ -114,8 +116,17 @@ const ROUTES = {
 };
 window.addEventListener('hashchange', () => render());
 
+// מניעת לחיצה כפולה: כפתור שנלחץ נחסם עד שהבקשה לשרת חוזרת
+document.addEventListener('click', (ev) => {
+  const b = ev.target.closest('button'); if (!b || b.closest('.nav') || b.hasAttribute('data-close')) return;
+  if (_busy.has(b)) { ev.preventDefault(); ev.stopImmediatePropagation(); return; }
+  _busy.add(b); setTimeout(() => { if (!_inflight) _busy.delete(b); }, 350); setTimeout(() => _busy.delete(b), 8000);
+}, true);
+document.addEventListener('submit', (ev) => { const b = ev.submitter || ev.target.querySelector('button:not([type=button])'); if (b && _busy.has(b) && b.dataset.sent) { ev.preventDefault(); ev.stopImmediatePropagation(); } if (b) { b.dataset.sent = 1; setTimeout(() => delete b.dataset.sent, 1500); } }, true);
+let _lastRoute = null;
 async function render() {
   const app = $('#app');
+  const _r = location.hash.split('?')[0]; if (_r !== _lastRoute) { _lastRoute = _r; const t = $('#toast'); if (t) t.querySelectorAll('div.err').forEach(x => x.remove()); }
   if (!state.authed) return renderLogin(app);
   if (state.user && state.user.must_change) return renderChangePw(app);
   const route = (location.hash.slice(2) || '').split('?')[0];
@@ -198,6 +209,7 @@ const NAV = {
   ],
   bottom: ['settings', 'connections', 'help', 'requests', 'clients'],
 };
+const NAV_SHORT = { settings: 'הגדרות', connections: 'חיבורים', help: 'חוברת', requests: 'בקשות', clients: 'לקוחות' };
 const navOpen = () => { try { return JSON.parse(localStorage.getItem('navOpen') || '[]'); } catch { return []; } };
 function navHtml(route) {
   const hidden = (k) => (isNP() && k === 'vat') || (k === 'clients' && !(state.features?.hub === 'hub' && state.user?.role === 'admin')) || !ROUTES[k];
@@ -211,8 +223,8 @@ function navHtml(route) {
       return `<div class="ngroup ${isOpen ? 'open' : ''}" data-g="${g.key}"><button type="button" class="nghead"><span>${g.icon}</span>${g.title}${!isOpen && dots[g.key] ? '<i class="ndot" title="יש משהו דחוף"></i>' : ''}<b class="ncaret">‹</b></button>
         <div class="ngitems">${items.map(link).join('')}</div></div>`; }).join('')}
     <div class="sep"></div>
-    <div class="nbottom">${NAV.bottom.filter(k => !hidden(k)).map(k => `<a href="#/${k}" class="${k === route ? 'active' : ''}" title="${e(label(k))}">${ROUTES[k][2]}</a>`).join('')}
-      <a id="logout" title="יציאה${state.user ? ' — ' + e(state.user.name) : ''}">↩</a></div></nav>`;
+    <div class="nbottom">${NAV.bottom.filter(k => !hidden(k)).map(k => `<a href="#/${k}" class="${k === route ? 'active' : ''}"><span>${ROUTES[k][2]}</span><small>${e(NAV_SHORT[k] || label(k))}</small></a>`).join('')}
+      <a id="logout"><span>↩</span><small>יציאה</small></a></div></nav>`;
 }
 function bindNav() {
   $$('.ngroup .nghead').forEach(b => b.onclick = () => {
@@ -994,6 +1006,7 @@ async function pageAdvisor(el) {
       <div id="arout" style="display:none"><label class="f full">טיוטה (אפשר לערוך)<textarea id="ardraft" rows="18"></textarea></label>
         <div class="row"><input id="arto" type="email" placeholder="כתובת הנמען ברשות" dir="ltr" style="flex:1"><input id="arsub" placeholder="נושא"><label class="chk small"><input type="checkbox" id="arok"> קראתי ומאשר לשלוח</label><button id="arsend" class="primary">שלח</button><button id="arcopy">העתק</button></div></div></div>`;
   $('#tpgo').onclick = async () => { const b = $('#tpgo'); b.disabled = true; b.textContent = 'מנתח…'; $('#tpout').textContent = '';
+    if (!state.features?.ai) { $('#tpout').textContent = 'הניתוח האוטומטי עדיין לא פעיל בשרת הזה — מי שהתקין את המערכת מפעיל אותו (חיבורים ← בינה מלאכותית).'; b.disabled = false; b.textContent = '🧠 נתח והצע'; return; }
     try { const r = await post('/api/advisor/tax-plan', { company_id: $('#tpc').value || null }); $('#tpout').textContent = r.text; } catch (ex) { fail(ex); } b.disabled = false; b.textContent = '🧠 נתח והצע'; };
   $('#argo').onclick = async () => { const b = $('#argo'); const fd = new FormData($('#arf')); if (!fd.get('text') && !(fd.get('file') && fd.get('file').size)) return toast('צרף את המכתב או הדבק את התוכן', true);
     b.disabled = true; b.textContent = 'כותב…';
@@ -1113,11 +1126,39 @@ async function pageSettings(el) {
     const year = Number(qp('y') || today().slice(0, 4));
     const p = await api(`/api/taxparams/${year}`);
     st.innerHTML = `<div class="card"><div class="row"><label>שנה</label><input type="number" id="ty" value="${year}" style="width:100px"><button id="tg">הצג</button></div>
-      <p class="muted small">ערכי 2026 לפי לוח העזר של רשות המסים (אחרי ריווח המדרגות) ושיעורי הביטוח הלאומי מ־1.1.2026. בתחילת כל שנה מעדכנים כאן לפי לוח העזר החדש. מדרגות: [תקרה חודשית, אחוז].</p>
-      <textarea id="tj" rows="22" style="width:100%;direction:ltr;font-family:monospace;font-size:13px">${e(JSON.stringify(p, (k, v) => v === Infinity ? 'Infinity' : v, 2))}</textarea>
+      <p class="muted small">הערכים שהתוכנה משתמשת בהם לחישוב מע"מ, שכר ומועדי דיווח. ערכי 2026 לפי לוח העזר של רשות המסים ושיעורי הביטוח הלאומי מ־1.1.2026. בתחילת כל שנה מעדכנים לפי לוח העזר החדש — בדרך כלל אין צורך לגעת כאן.</p>
+      <form id="tpf" class="form c3">
+        <label class="f">מע"מ (%)<input name="vatRate" type="number" step="0.01" value="${p.vatRate ?? ''}"></label>
+        <label class="f">ערך נקודת זיכוי לחודש (₪)<input name="creditPointValue" type="number" step="0.01" value="${p.creditPointValue ?? ''}"></label>
+        <label class="f">תקרה למס יסף לחודש (₪)<input name="surtaxMonthly" type="number" value="${p.surtaxMonthly ?? ''}"></label>
+        <label class="f">שיעור מס יסף (%)<input name="surtaxRate" type="number" step="0.01" value="${p.surtaxRate ?? ''}"></label>
+        <label class="f">תקרת שכר לזיכוי פנסיה (₪)<input name="pensionCreditCeiling" type="number" value="${p.pensionCreditCeiling ?? ''}"></label>
+        <label class="f">זיכוי פנסיה (%) / עד (%)<span class="row"><input name="pensionCreditRate" type="number" step="0.01" value="${p.pensionCreditRate ?? ''}"><input name="pensionCreditMaxPct" type="number" step="0.01" value="${p.pensionCreditMaxPct ?? ''}"></span></label>
+        <label class="f">סעיף 3(ט) — ריבית רעיונית (%)<input name="section3t" type="number" step="0.01" value="${p.section3t ?? ''}"></label>
+      </form>
+      <h3>מדרגות מס הכנסה (לחודש)</h3>
+      <table id="tpb"><tr><th>עד הכנסה חודשית של (₪)</th><th>שיעור המס (%)</th></tr>${(p.brackets || []).map(([c, r], i, a) => `<tr><td>${i === a.length - 1 ? '<span class="muted">ומעלה</span><input type="hidden" value="">' : `<input type="number" value="${c ?? ''}">`}</td><td><input type="number" step="0.01" value="${r}"></td></tr>`).join('')}</table>
+      <h3>ביטוח לאומי ובריאות</h3>
+      <div class="form c3">
+        <label class="f">תקרת השכר המופחת (₪)<input id="ni_rc" type="number" value="${p.ni?.reducedCeiling ?? ''}"></label>
+        <label class="f">הכנסה מרבית לחישוב (₪)<input id="ni_max" type="number" value="${p.ni?.maxIncome ?? ''}"></label>
+        <span></span>
+        <label class="f">עובד — ב"ל מופחת / מלא (%)<span class="row"><input id="ni_e1" type="number" step="0.01" value="${p.ni?.employee?.reducedNI ?? ''}"><input id="ni_e2" type="number" step="0.01" value="${p.ni?.employee?.fullNI ?? ''}"></span></label>
+        <label class="f">עובד — בריאות מופחת / מלא (%)<span class="row"><input id="ni_h1" type="number" step="0.01" value="${p.ni?.employee?.reducedHealth ?? ''}"><input id="ni_h2" type="number" step="0.01" value="${p.ni?.employee?.fullHealth ?? ''}"></span></label>
+        <label class="f">מעביד — מופחת / מלא (%)<span class="row"><input id="ni_r1" type="number" step="0.01" value="${p.ni?.employer?.reduced ?? ''}"><input id="ni_r2" type="number" step="0.01" value="${p.ni?.employer?.full ?? ''}"></span></label>
+      </div>
+      <h3>ימי דיווח בחודש</h3>
+      <div class="form c3"><label class="f">מע"מ<input id="dl_vat" type="number" value="${p.deadlines?.vat ?? ''}"></label><label class="f">מקדמות<input id="dl_adv" type="number" value="${p.deadlines?.advance ?? ''}"></label><label class="f">ניכויים (102)<input id="dl_wh" type="number" value="${p.deadlines?.withholding ?? ''}"></label></div>
       <div class="actions"><button class="primary" id="s">שמור לשנת ${year}</button></div></div>`;
     $('#tg').onclick = () => location.hash = `#/settings?t=tax&y=${$('#ty').value}`;
-    $('#s').onclick = async () => { try { await put(`/api/taxparams/${year}`, JSON.parse($('#tj').value)); toast('נשמר'); } catch (ex) { fail(ex); } };
+    $('#s').onclick = async () => {
+      const n = (v) => v === '' || v == null ? null : Number(v); const f = $('#tpf'); const o = JSON.parse(JSON.stringify(p));
+      for (const el of f.querySelectorAll('input[name]')) o[el.name] = n(el.value);
+      o.brackets = $$('#tpb tr').slice(1).map(tr => { const [c, r] = $$('input', tr); return [n(c.value), n(r.value)]; });
+      o.ni = { ...(o.ni || {}), reducedCeiling: n($('#ni_rc').value), maxIncome: n($('#ni_max').value), employee: { reducedNI: n($('#ni_e1').value), fullNI: n($('#ni_e2').value), reducedHealth: n($('#ni_h1').value), fullHealth: n($('#ni_h2').value) }, employer: { reduced: n($('#ni_r1').value), full: n($('#ni_r2').value) } };
+      o.deadlines = { ...(o.deadlines || {}), vat: n($('#dl_vat').value), advance: n($('#dl_adv').value), withholding: n($('#dl_wh').value) };
+      try { await put(`/api/taxparams/${year}`, o); toast('נשמר'); } catch (ex) { fail(ex); }
+    };
   } else if (tab === 'users') {
     if (!state.user || state.user.role !== 'admin') { st.innerHTML = '<div class="card">רק מנהל יכול לנהל משתמשים.</div>'; return; }
     const users = await api('/api/users');
@@ -1146,10 +1187,15 @@ async function pageSettings(el) {
     const log = await api('/api/audit');
     st.innerHTML = `<div class="grid c2"><div class="card"><h2>גיבוי</h2><p>כל הנתונים נמצאים בקובץ אחד. הורד גיבוי פעם בשבוע ושמור אותו בדרייב.</p><a class="btn primary" href="/api/backup">⬇ הורד גיבוי עכשיו</a></div>
       <div class="card"><h2>החלפת סיסמה</h2><form id="pw" class="row"><input type="password" name="password" placeholder="סיסמה חדשה" minlength="${state.cloud ? 10 : 6}" required><button class="primary">החלף</button></form></div></div>
-      <div class="card"><h2>יומן פעולות</h2><div class="table-wrap" style="max-height:400px"><table><tr><th>מתי</th><th>מי</th><th>חברה</th><th>פעולה</th><th>פרטים</th></tr>${log.map(l => `<tr><td class="small">${e(l.at)}</td><td>${e(l.user_name || '')}</td><td>${e(l.company || '')}</td><td>${e(l.action)}</td><td class="small" style="direction:ltr">${e(l.details || '')}</td></tr>`).join('')}</table></div></div>`;
+      <div class="card"><h2>יומן פעולות</h2><div class="table-wrap" style="max-height:400px"><table><tr><th>מתי</th><th>מי</th><th>חברה</th><th>פעולה</th><th>פרטים</th></tr>${log.map(l => `<tr><td class="small">${e(l.at)}</td><td>${e(l.user_name || '')}</td><td>${e(l.company || '')}</td><td>${e(AUDIT_LABEL[l.action] || l.action)}</td><td class="small">${e(auditText(l.details))}</td></tr>`).join('')}</table></div></div>`;
     $('#pw').onsubmit = async (ev) => { ev.preventDefault(); try { await post('/api/password', formData(ev.target)); toast('הסיסמה הוחלפה'); ev.target.reset(); } catch (ex) { fail(ex); } };
   }
 }
+
+const AUDIT_LABEL = { 'advance.close': 'סגירת מקדמה', 'advisor.send': 'שליחת מכתב לרשות', 'bank.import': 'ייבוא תנועות בנק', 'bkmv.import': 'ייבוא מבנה אחיד', 'company.create': 'פתיחת חברה', 'company.update': 'עדכון פרטי חברה', 'document.create': 'הפקת מסמך', 'document.delete': 'מחיקת מסמך', 'document.import': 'ייבוא מסמך', 'employee.agreement': 'הסכם עובד', 'entry.delete': 'מחיקת פקודת יומן', 'filing.reopen': 'פתיחה מחדש של דיווח', 'filing.status': 'עדכון מצב דיווח', 'payroll.post': 'רישום שכר', 'payroll.unpost': 'ביטול רישום שכר', 'proposal.approved': 'לקוח אישר הצעה', 'related.opening': 'יתרת פתיחה לצד קשור', 'reminder.auto': 'תזכורת תשלום נשלחה', 'user.create': 'משתמש חדש', 'user.forgot': 'בקשת איפוס סיסמה', 'user.recover': 'שחזור כניסת מנהל', 'user.reset': 'איפוס סיסמה', 'user.update': 'עדכון משתמש', 'vat.close': 'סגירת תקופת מע"מ' };
+const AUDIT_FIELD = { kind: (v) => KIND_LABEL[v] || v, number: (v) => v ? 'מס׳ ' + v : '', total: (v) => typeof v === 'number' ? (v / 100).toLocaleString('he-IL', { minimumFractionDigits: 2 }) + ' ₪' : '', name: (v) => v, username: (v) => 'משתמש ' + v, period: (v) => 'תקופה ' + v, gross: (v) => 'ברוטו ' + (v / 100).toLocaleString('he-IL') + ' ₪', count: (v) => v + ' שורות', status: (v) => v };
+function auditText(details) { if (!details) return ''; let o; try { o = typeof details === 'string' ? JSON.parse(details) : details; } catch { return String(details); } if (!o || typeof o !== 'object') return String(o);
+  return Object.entries(o).filter(([k, v]) => v != null && k !== 'id' && AUDIT_FIELD[k]).map(([k, v]) => AUDIT_FIELD[k](v)).filter(Boolean).join(' · '); }
 
 boot().catch(fail);
 
@@ -1470,7 +1516,7 @@ async function pageRequests(el) {
   const ST = { sent: 'נשלח', done: '✔ בוצע', rejected: 'לא יבוצע' };
   el.innerHTML = `<h1>בקשות ושינויים</h1>
     <div class="card"><h2>מה היית רוצה שהתוכנה תעשה?</h2>
-      <p class="muted small">כותבים במילים פשוטות מה חסר, מה לא נוח או מה לא עובד. ${r.hub ? 'הבקשה מגיעה ישר אלינו, והתשובה ("בוצע") חוזרת לכאן.' : `הבקשה נשלחת במייל ל־${e(r.to)}, והתיקון מגיע אליך בעדכון הבא של התוכנה.`}</p>
+      <p class="muted small">כותבים במילים פשוטות מה חסר, מה לא נוח או מה לא עובד. ${r.hub ? 'הבקשה מגיעה ישר אלינו, והתשובה ("בוצע") חוזרת לכאן.' : 'הבקשה נשלחת לצוות התוכנה, והתיקון מגיע אליך בעדכון הבא.'}</p>
       <form id="rqf" class="form c3">
         <label class="f full">מה צריך (משפט אחד)<input name="title" required placeholder="למשל: להוסיף כפתור שמדפיס את כל החשבוניות של החודש"></label>
         <label class="f full">פירוט (לא חובה)<textarea name="details" rows="4" placeholder="איך זה צריך לעבוד, דוגמה, ממתי זה דחוף…"></textarea></label>
@@ -1482,7 +1528,7 @@ async function pageRequests(el) {
       ${r.list.map(x => `<tr><td>${x.id}</td><td>${fmtDate(x.created_at.slice(0, 10))}</td><td>${e(x.title)}${x.details ? `<div class="muted small">${e(x.details)}</div>` : ''}${x.answer ? `<div class="small ok">${e(x.answer)}</div>` : ''}</td>
         <td>${PR[x.priority] || ''}</td><td>${ST[x.status] || x.status}${x.status === 'sent' && !x.sent_ok ? ' <span class="muted small">(דרך המייל שלך)</span>' : ''}</td>
         <td>${x.status === 'sent' ? `<button class="small" data-done="${x.id}">סמן שבוצע</button>` : ''}</td></tr>`).join('')}</table>` : '<div class="empty">עוד לא נשלחו בקשות.</div>'}</div>
-    <details class="card"><summary>הגדרות</summary><form id="rqs" class="row" style="margin-top:8px"><label class="small">לאן לשלוח בקשות <input name="to" value="${e(r.to)}" dir="ltr"></label><button class="small">שמור</button></form></details>`;
+    ${state.user?.role !== 'admin' ? '' : `<details class="card"><summary>הגדרות</summary><form id="rqs" class="row" style="margin-top:8px"><label class="small">לאן לשלוח בקשות <input name="to" value="${e(r.to)}" dir="ltr"></label><button class="small">שמור</button></form></details>`}`;
   $('#rqsend', el).onclick = async () => {
     const f = $('#rqf', el); if (!f.reportValidity()) return;
     const b = $('#rqsend', el); b.disabled = true; b.textContent = 'שולח…';
@@ -1904,7 +1950,7 @@ async function salesSettingsModal() {
 // ---------- שורות מוצר משותפות ----------
 function linesEditor(m, initial) {
   const body = $('#plines', m);
-  const recalc = () => { let net = 0; $$('tr', body).forEach(tr => { const q = Number($('[name=lq]', tr).value || 0), p = Number($('[name=lp]', tr).value || 0); $('.lt', tr).textContent = money(Math.round(q * p * 100)); net += q * p; }); const t = $('#ptot', m); if (t) t.textContent = `לפני מע"מ: ${money(Math.round(net * 100))}`; };
+  const recalc = () => { let net = 0; $$('tr', body).forEach(tr => { const q = Number($('[name=lq]', tr).value || 0), p = Number($('[name=lp]', tr).value || 0); $('.lt', tr).innerHTML = money(Math.round(q * p * 100)); net += q * p; }); const t = $('#ptot', m); if (t) t.innerHTML = `לפני מע"מ: ${money(Math.round(net * 100))}`; };
   const add = (l = {}) => { const tr = document.createElement('tr');
     tr.innerHTML = `<td><input name="ld" value="${e(l.description || '')}"></td><td><input name="lq" type="number" step="0.01" value="${l.quantity || 1}"></td><td><input name="lp" type="number" step="0.01" value="${l.unit_price || ''}"></td><td class="num lt"></td><td><button type="button" class="small x">×</button></td>`;
     $('.x', tr).onclick = () => { tr.remove(); recalc(); }; body.appendChild(tr); $$('input', tr).forEach(i => i.oninput = recalc); recalc(); };
@@ -1946,7 +1992,7 @@ async function proposalModal(kind) {
     <div class="actions"><button class="primary" id="psave">שמור ושלח ללקוח</button><button data-close>ביטול</button></div>`, {
     wide: true, onOpen: (m, close) => {
       const lines = linesEditor(m);
-      $('#psave', m).onclick = async () => { const f = $('#pf', m); if (!f.reportValidity()) return; const v = formData(f); v.kind = kind; v.vat_exempt = !!f.vat_exempt.checked; v.lines = lines();
+      $('#psave', m).onclick = async () => { const f = $('#pf', m); if (!f.reportValidity()) return; const v = formData(f); v.kind = kind; v.vat_exempt = isNP() || !!f.vat_exempt.checked; v.lines = lines();
         if (!v.lines.length) return toast('חובה שורה עם מחיר');
         try { const r = await post(C('/proposals'), v); close(); await render(); sendModal('proposals', r.id); } catch (ex) { fail(ex); } };
     }
@@ -2095,6 +2141,7 @@ async function showWhatsNew() {
 
 // ---------- לקוחות ובקשות (מרכז — רק בהתקנה של הספק) ----------
 async function pageHub(el) {
+  if (state.features?.hub !== 'hub') { el.innerHTML = '<div class="card empty">המסך הזה קיים רק בהתקנה של ספק התוכנה.</div>'; return; }
   const d = await api('/api/hub'); const tab = qp('t') || 'req'; const st = qp('s') || 'open';
   const PRI = { urgent: '🔴 דחוף', normal: 'רגיל', idea: '💡 רעיון' };
   const cmpV = (a, b) => { const x = String(a || '0').split('.').map(Number), y = String(b || '0').split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
@@ -2128,7 +2175,7 @@ async function pageArrangements(el) {
     return `<div class="card" data-arr="${a.id}"><div class="row between"><div><h2 style="margin:0">${e(a.authority)}${a.office ? ` · <span class="muted">${e(a.office)}</span>` : ''}</h2>
       <div class="small muted">${a.reference ? 'מס׳ ' + e(a.reference) + ' · ' : ''}${a.signed_date ? 'נחתם ' + fmtDate(a.signed_date) + ' · ' : ''}${a.method_label ? e(a.method_label) + ' · ' : ''}${a.contact ? e(a.contact) : ''}</div></div>
       <div class="row">${a.file_name ? `<a class="btn small" target="_blank" href="${C(`/arrangements/${a.id}/file`)}">📄 המסמך</a>` : ''}<button class="small" data-aed="${a.id}">ערוך</button></div></div>
-      <div class="row" style="gap:24px;margin:8px 0"><div>חוב <b>${money(a.total_debt)}</b></div><div>שולם <b>${money(a.paid)}</b></div><div>נשאר <b>${money(a.remaining)}</b></div>
+      <div class="row" style="gap:24px;margin:8px 0"><div>חוב <b>${money(a.total_debt)}</b></div><div>שולם <b>${money(a.paid)}</b></div><div>נשאר <b>${money(a.remaining)}</b></div>${a.gap ? `<div class="pill warn">לוח התשלומים ${a.gap > 0 ? 'קטן' : 'גדול'} מהחוב ב־${money(Math.abs(a.gap))}</div>` : ''}
         ${a.next ? `<div>התשלום הבא: <b class="${a.next.due_date < today() ? 'neg' : ''}">${fmtDate(a.next.due_date)} · ${money(a.next.amount)}</b></div>` : `<span class="pill ok">${a.status === 'cancelled' ? 'בוטל' : 'שולם במלואו'}</span>`}</div>
       <div style="height:8px;background:var(--line,#e5e7eb);border-radius:6px"><div style="height:8px;width:${pct}%;background:var(--ok,#16a34a);border-radius:6px"></div></div>
       ${a.conditions ? `<div class="alert warn small" style="margin-top:8px">⚠ ${e(a.conditions)}</div>` : ''}

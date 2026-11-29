@@ -29,7 +29,7 @@ test('חשבונית מכירה וחשבונית ספק נרשמות מאוזנ�
   assert.strictEqual(rep.period.label, '09-10/2026');
   assert.strictEqual(rep.taxableSales, 3500000);
   assert.strictEqual(rep.outputVat, 630000);
-  assert.strictEqual(rep.inputVat, 180000 + Math.round(18000 * 0.6667));
+  assert.strictEqual(rep.inputVat, 180000 + 12000); // 2/3 בדיוק (תקנה 18)
   assert.strictEqual(rep.payable, 630000 - rep.inputVat);
   assert.strictEqual(rep.dueDate, '2026-11-19');
   T.closeVat(db, cid, '2026-10', { confirmation: '123' });
@@ -601,4 +601,30 @@ test('נכסים והתחייבויות: תיוק אוטומטי, תזרים, ת
   // תזרים
   const ev = CF.forecast(db, cid, { weeks: 13 }).rows.flatMap(x => x.events).filter(e => e.type === 'fixed');
   assert.ok(ev.length >= 1 && ev.every(e => e.amount === -80000) && ev[0].label.includes('חשמל'));
+});
+
+test('בקרה: תיקוני הבוט והבקרים', () => {
+  const db = DB.open(':memory:'); taxparams.seed(db);
+  const a = L.createCompany(db, { name: 'א', vat_period: 'bimonthly' }), b = L.createCompany(db, { name: 'ב' });
+  const inv = D.createDocument(db, a, { kind: 'sale_invoice', date: '2026-09-10', contact_name: 'לקוח', net: 1000 }).id;
+  // קבלה מחברה אחרת לא מסמנת שולם
+  assert.throws(() => D.createDocument(db, b, { kind: 'sale_receipt', date: '2026-09-11', contact_name: 'זר', total: 1180, invoice_id: inv }), /לא נמצאה/);
+  // תאריך לא קיים, סכום ענק, מע"מ מופרך, מספר כפול
+  assert.throws(() => D.createDocument(db, a, { kind: 'sale_invoice', date: '2026-13-45', contact_name: 'x', net: 10 }), /תאריך/);
+  assert.throws(() => D.createDocument(db, a, { kind: 'sale_invoice', date: '2026-09-10', contact_name: 'x', total: '99999999999999999' }), /גבוה מדי/);
+  assert.throws(() => D.createDocument(db, a, { kind: 'sale_invoice', date: '2026-09-10', contact_name: 'x', net: 10, vat_rate: 500 }), /מע"מ/);
+  const num = db.prepare('SELECT number FROM documents WHERE id = ?').get(inv).number;
+  assert.throws(() => D.createDocument(db, a, { kind: 'sale_invoice', date: '2026-09-10', contact_name: 'x', net: 10, number: num }), /כבר קיים/);
+  // נעילת תקופה אחרי דיווח
+  T.closeVat(db, a, '2026-10');
+  assert.throws(() => D.createDocument(db, a, { kind: 'sale_invoice', date: '2026-09-15', contact_name: 'x', net: 10 }), /כבר דווחה/);
+  assert.ok(D.createDocument(db, a, { kind: 'sale_invoice', date: '2026-11-02', contact_name: 'x', net: 10 }).id);
+  // שמירת פרמטרי מס עם מדרגה עליונה ריקה לא מאפסת מס
+  const p = taxparams.get(db, 2026); p.brackets[p.brackets.length - 1][0] = null; taxparams.save(db, 2026, { brackets: p.brackets });
+  assert.strictEqual(taxparams.get(db, 2026).brackets.at(-1)[0], Infinity);
+  assert.ok(taxparams.get(db, 2026).ni.maxIncome > 0);
+  // רכוש קבוע הולך ל-1500
+  const fa = D.createDocument(db, a, { kind: 'purchase_invoice', date: '2026-11-03', contact_name: 'ספק', total: 1180, is_asset: true }).id;
+  const e = db.prepare('SELECT a.code FROM journal_lines jl JOIN accounts a ON a.id = jl.account_id JOIN documents d ON d.entry_id = jl.entry_id WHERE d.id = ? AND jl.debit > 0').all(fa).map(r => r.code);
+  assert.ok(e.includes('1500'));
 });

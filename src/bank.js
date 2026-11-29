@@ -208,11 +208,12 @@ function postTxn(db, companyId, txnId, opts = {}) {
       lines = incoming ? [{ account_id: t.bank_ledger, debit: amt }, { account_id: ctl, credit: amt }]
         : [{ account_id: ctl, debit: amt }, { account_id: t.bank_ledger, credit: amt }];
       docId = doc.id;
-      D.applyPayment(db, doc.id, amt);
+      D.applyPayment(db, doc.id, amt, companyId);
     } else {
       if (!opts.account_id) throw L.httpErr(400, 'בחר חשבון לשיוך');
       const accountId = Number(opts.account_id);
-      const vatPct = Number(opts.vat_pct || 0);
+      // מלכ"ר לא מקזז ולא גובה מע"מ — כל הסכום הוא הוצאה/הכנסה
+      const vatPct = require('./nonprofit').isNonprofit(db, companyId) ? 0 : Number(opts.vat_pct || 0);
       if (incoming) {
         lines = [{ account_id: t.bank_ledger, debit: amt }, { account_id: accountId, credit: amt }];
         const acc = db.prepare('SELECT * FROM accounts WHERE id = ?').get(accountId);
@@ -225,7 +226,7 @@ function postTxn(db, companyId, txnId, opts = {}) {
         let vat = 0;
         if (vatPct > 0) {
           const rate = taxparams.get(db, Number(t.date.slice(0, 4))).vatRate;
-          vat = Math.round(Math.round(amt * rate / (100 + rate)) * vatPct / 100);
+          vat = D.vatPart(Math.round(amt * rate / (100 + rate)), vatPct);
         }
         lines = [{ account_id: accountId, debit: amt - vat }, { account_id: t.bank_ledger, credit: amt }];
         if (vat) lines.push({ account_id: L.accountByRole(db, companyId, 'vat_in').id, debit: vat });

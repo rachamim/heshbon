@@ -51,10 +51,26 @@ function get(db, year) {
   let row = db.prepare('SELECT data FROM tax_params WHERE year = ?').get(year);
   if (!row) row = db.prepare('SELECT data FROM tax_params WHERE year <= ? ORDER BY year DESC LIMIT 1').get(year)
     || db.prepare('SELECT data FROM tax_params ORDER BY year DESC LIMIT 1').get();
-  return JSON.parse(row.data, (k, v) => v === 'Infinity' ? Infinity : v);
+  return normalize(JSON.parse(row.data, (k, v) => v === 'Infinity' ? Infinity : v));
+}
+
+// המדרגה העליונה תמיד "ומעלה" — גם אם נשמרה ריקה (null). בלי זה מס ההכנסה על שכר גבוה מתאפס.
+function normalize(p) {
+  if (Array.isArray(p.brackets)) {
+    p.brackets = p.brackets.filter(b => Array.isArray(b) && b[1] != null).map(([c, r]) => [c == null || c === '' ? Infinity : Number(c), Number(r)]);
+    if (p.brackets.length) p.brackets[p.brackets.length - 1][0] = Infinity;
+  }
+  return p;
 }
 
 function save(db, year, data) {
+  // מיזוג עם הקיים: שדה שלא נשלח לא נמחק
+  const cur = (() => { try { return get(db, year); } catch { return {}; } })();
+  data = normalize({ ...cur, ...data, ni: { ...(cur.ni || {}), ...(data.ni || {}), employee: { ...(cur.ni?.employee || {}), ...(data.ni?.employee || {}) }, employer: { ...(cur.ni?.employer || {}), ...(data.ni?.employer || {}) } }, deadlines: { ...(cur.deadlines || {}), ...(data.deadlines || {}) } });
+  const bad = (v) => v != null && (!Number.isFinite(Number(v)) || Number(v) < 0);
+  if (!Array.isArray(data.brackets) || data.brackets.length < 2) throw require('./ledger').httpErr(400, 'חסרות מדרגות מס');
+  for (const [c, r] of data.brackets) if (bad(r) || Number(r) > 100 || (c !== Infinity && bad(c))) throw require('./ledger').httpErr(400, 'מדרגת מס לא תקינה');
+  if (bad(data.vatRate) || Number(data.vatRate) > 100) throw require('./ledger').httpErr(400, 'שיעור מע"מ לא תקין');
   db.prepare('INSERT INTO tax_params(year, data) VALUES (?, ?) ON CONFLICT(year) DO UPDATE SET data = excluded.data')
     .run(year, JSON.stringify(data, (k, v) => v === Infinity ? 'Infinity' : v));
 }
