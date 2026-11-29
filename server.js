@@ -266,6 +266,8 @@ function createApp(db) {
 
   // ---------- דוחות ----------
   app.get('/api/c/:cid/reports/trial', h((req) => L.trialBalance(db, cid(req), req.query).filter(r => r.debit || r.credit)));
+  app.get('/api/c/:cid/reports/balance', h((req) => { const d = req.query.date || new Date().toISOString().slice(0, 10); const prev = `${Number(d.slice(0, 4)) - 1}-12-31`;
+    return { now: L.balanceSheet(db, cid(req), d), prev: L.balanceSheet(db, cid(req), prev) }; }));
   app.get('/api/c/:cid/reports/pl', h((req) => L.profitAndLoss(db, cid(req), req.query.from, req.query.to)));
   app.get('/api/c/:cid/reports/ledger/:accountId', h((req) => {
     const r = L.ledgerCard(db, Number(req.params.accountId), req.query); if (r.account.company_id !== cid(req)) throw L.httpErr(404, 'לא נמצא'); return r;
@@ -722,6 +724,8 @@ function createApp(db) {
       docs: n('SELECT COUNT(*) AS n FROM documents'),
       users: n('SELECT COUNT(*) AS n FROM users WHERE active = 1'),
       ai: AI.enabled(),
+      details: db.prepare('SELECT id FROM companies WHERE active = 1').all().every(c => !L.issuerMissing(db, c.id).length),
+      opening: n(`SELECT COUNT(*) AS n FROM journal_entries WHERE source = 'opening'`) > 0,
     };
   }));
   app.post('/api/onboarding/done', h((req) => { adminOnly(req); setSetting('onboarding_done', req.body && req.body.done === false ? '0' : '1'); return { ok: true }; }));
@@ -827,6 +831,10 @@ function createApp(db) {
   app.put('/api/c/:cid/documents/:id/allocation', h((req) => {
     db.prepare('UPDATE documents SET allocation_number = ? WHERE id = ? AND company_id = ?').run(req.body.allocation_number || null, req.params.id, cid(req)); return { ok: true };
   }));
+  app.post('/api/c/:cid/documents/:id/cancel-receipt', h((req) => D.cancelReceipt(db, cid(req), Number(req.params.id), req.body.reason)));
+  app.post('/api/c/:cid/opening', h((req) => { adminOnly(req); return D.openingBalances(db, cid(req), req.body); }));
+  app.get('/api/c/:cid/opening', h((req) => ({ done: db.prepare(`SELECT COUNT(*) n FROM journal_entries WHERE company_id = ? AND source = 'opening'`).get(cid(req)).n > 0,
+    banks: db.prepare('SELECT id, name FROM bank_accounts WHERE company_id = ? AND active = 1 ORDER BY id').all(cid(req)) })));
   app.delete('/api/c/:cid/documents/:id', h((req) => { D.cancelDocument(db, cid(req), Number(req.params.id)); return { ok: true }; }));
   app.get('/api/c/:cid/documents/:id/file', (req, res) => {
     try {

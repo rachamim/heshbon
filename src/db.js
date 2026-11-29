@@ -450,6 +450,7 @@ function open(file) {
   db.exec(`UPDATE accounts SET type = 'liability' WHERE role = 'suspense' AND type = 'other'`);
   db.exec(`UPDATE accounts SET taxable = 0 WHERE type = 'income' AND taxable = 1 AND company_id IN (SELECT id FROM companies WHERE entity_type = 'nonprofit')`);
   if (!docCols.includes('project')) db.exec('ALTER TABLE documents ADD COLUMN project TEXT');
+  for (const [c, t] of [['ref_doc_id', 'INTEGER'], ['cancel_reason', 'TEXT'], ['cancelled_at', 'TEXT'], ['is_opening', 'INTEGER NOT NULL DEFAULT 0']]) if (!docCols.includes(c)) db.exec(`ALTER TABLE documents ADD COLUMN ${c} ${t}`);
   if (!docCols.includes('invoice_link')) db.exec('ALTER TABLE documents ADD COLUMN invoice_link INTEGER NOT NULL DEFAULT 0');
   if (!docCols.includes('reminders')) db.exec('ALTER TABLE documents ADD COLUMN reminders INTEGER NOT NULL DEFAULT 0');
   require('./taxparams').seed(db);

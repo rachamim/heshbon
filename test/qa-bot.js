@@ -35,7 +35,7 @@ function scanText(t, where) {
 (async () => {
   const srv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { cwd: TMP, env: { ...process.env, DB_FILE: path.join(TMP, 'qa.db'), PORT: String(PORT), HUB_TOKEN: '', HUB_URL: '', ANTHROPIC_API_KEY: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let srvLog = ''; srv.stdout.on('data', d => srvLog += d); srv.stderr.on('data', d => srvLog += d);
-  await sleep(3000);
+  for (let i = 0; i < 40; i++) { try { const r = await fetch(B + '/api/session'); if (r.ok) break; } catch { } await sleep(250); }
   const browser = await puppeteer.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
   const page = await browser.newPage(); await page.setViewport({ width: 1366, height: 900 });
   let where = 'כניסה';
@@ -45,7 +45,7 @@ function scanText(t, where) {
   page.on('dialog', d => d.dismiss().catch(() => { }));
 
   // ---- 1. משתמש חדש: התקנה ואשף ----
-  await page.goto(B); await sleep(1200); await scan(page, 'מסך התקנה');
+  await page.goto(B); await page.waitForSelector('[name=name]', { timeout: 15000 }); await scan(page, 'מסך התקנה');
   await page.type('[name=name]', 'טלי'); await page.type('[name=username]', 'tali'); await page.type('[name=password]', 'Qa-pass-12345'); await page.type('[name=password2]', 'Qa-pass-12345'); await page.type('[name=email]', 'tali@example.com');
   await page.click('#lf button'); await sleep(2000); where = 'אשף'; await scan(page, where);
   await page.click('[data-t=company]'); await sleep(300);
@@ -58,7 +58,8 @@ function scanText(t, where) {
   const seed = await page.evaluate(async () => {
     const j = async (u, b, m = 'POST') => { const r = await fetch(u, { method: m, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }); return { s: r.status, j: await r.json().catch(() => null) }; };
     const out = {}; const cs = await (await fetch('/api/companies')).json(); const co = cs.find(c => c.entity_type !== 'nonprofit').id, np = cs.find(c => c.entity_type === 'nonprofit').id;
-    out.co = co; out.np = np; const t = new Date().toISOString().slice(0, 10); const m1 = t.slice(0, 8) + '01';
+    out.co = co; out.np = np;
+    await j(`/api/companies/${co}`, { address: 'הרצל 1, תל אביב' }, 'PUT'); await j(`/api/companies/${np}`, { address: 'הנשיא 5, חיפה', vat_id: '580764132' }, 'PUT'); const t = new Date().toISOString().slice(0, 10); const m1 = t.slice(0, 8) + '01';
     out.cust = await j(`/api/c/${co}/contacts`, { kind: 'customer', name: 'ויקטורי', tax_id: '520000001', email: 'a@b.co.il', payment_terms: 'שוטף+30' });
     out.sup = await j(`/api/c/${co}/contacts`, { kind: 'supplier', name: 'חברת החשמל לישראל', tax_id: '520000472' });
     out.inv = await j(`/api/c/${co}/documents`, { kind: 'sale_invoice', date: t, contact_name: 'ויקטורי', lines: [{ description: 'ניטור קירור', quantity: 2, unit_price: 1500 }] });

@@ -62,6 +62,8 @@ function createDocument(db, companyId, d) {
   if (!KINDS[kind]) throw L.httpErr(400, 'סוג מסמך לא מוכר');
   if (!d.date || !L.validDate(d.date)) throw L.httpErr(400, 'חובה תאריך תקין');
   const NP = require('./nonprofit'); NP.checkDocument(db, companyId, kind);
+  if (KINDS[kind].side === 'sale' && !d.no_post) { const miss = L.issuerMissing(db, companyId);
+    if (miss.length) { const e = L.httpErr(400, 'לפני המסמך הראשון צריך להשלים את פרטי העסק שמודפסים עליו: ' + miss.map(m => ({ vat_id: 'מספר עוסק / ח.פ / עמותה תקין', address: 'כתובת' })[m]).join(' ו') + '.'); e.preview = { code: 'company_details', missing: miss }; throw e; } }
   const nonprofit = NP.isNonprofit(db, companyId);
   const params = taxparams.get(db, Number(d.date.slice(0, 4)));
   const exempt = d.vat_exempt === true || d.vat_exempt === 1 || d.vat_exempt === '1';
@@ -144,7 +146,7 @@ function createDocument(db, companyId, d) {
       source: 'document', source_id: docId, lines
     });
     db.prepare('UPDATE documents SET entry_id = ? WHERE id = ?').run(entryId, docId);
-    if (kind === 'sale_receipt' && d.invoice_id) applyPayment(db, Number(d.invoice_id), total, companyId);
+    if (kind === 'sale_receipt' && d.invoice_id) { applyPayment(db, Number(d.invoice_id), total, companyId); db.prepare('UPDATE documents SET ref_doc_id = ? WHERE id = ?').run(Number(d.invoice_id), docId); }
     audit(db, companyId, 'document.create', { id: docId, kind, number, total });
     return docId;
   });
@@ -188,6 +190,53 @@ function applyPayment(db, docId, amount, companyId) {
   db.prepare('UPDATE documents SET paid_amount = ?, status = ? WHERE id = ?').run(paid, paid >= doc.total ? 'paid' : 'open', docId);
 }
 
+// ביטול קבלה: המסמך נשאר במספר שלו ומסומן "מבוטל", ונרשמת פקודה הפוכה (לא מוחקים — הוראות ניהול ספרים)
+function cancelReceipt(db, companyId, id, reason) {
+  const doc = db.prepare('SELECT * FROM documents WHERE id = ? AND company_id = ?').get(id, companyId);
+  if (!doc) throw L.httpErr(404, 'מסמך לא נמצא');
+  if (doc.kind !== 'sale_receipt') throw L.httpErr(400, 'אפשר לבטל רק קבלה. חשבונית מבטלים בחשבונית זיכוי.');
+  if (doc.status === 'cancelled') throw L.httpErr(400, 'הקבלה כבר בוטלה');
+  if (!String(reason || '').trim()) throw L.httpErr(400, 'צריך לכתוב סיבה לביטול');
+  const tx = db.transaction(() => {
+    if (doc.entry_id) {
+      const lines = db.prepare('SELECT account_id, debit, credit FROM journal_lines WHERE entry_id = ?').all(doc.entry_id).map(l => ({ account_id: l.account_id, debit: l.credit, credit: l.debit }));
+      const t = new Date().toISOString().slice(0, 10);
+      L.postEntry(db, companyId, { date: t < doc.date ? doc.date : t, ref: doc.number, description: `ביטול קבלה ${doc.number} - ${doc.contact_name || ''} - ${String(reason).trim()}`, source: 'document', source_id: doc.id, lines });
+    }
+    if (doc.ref_doc_id) { const inv = db.prepare('SELECT * FROM documents WHERE id = ? AND company_id = ?').get(doc.ref_doc_id, companyId);
+      if (inv) { const paid = Math.max(0, inv.paid_amount - doc.total); db.prepare(`UPDATE documents SET paid_amount = ?, status = 'open' WHERE id = ?`).run(paid, inv.id); } }
+    db.prepare(`UPDATE documents SET status = 'cancelled', cancel_reason = ?, cancelled_at = datetime('now') WHERE id = ?`).run(String(reason).trim().slice(0, 300), doc.id);
+    audit(db, companyId, 'document.cancel', { id: doc.id, kind: doc.kind, number: doc.number, total: doc.total });
+  });
+  tx(); return { ok: true, relinked: !!doc.ref_doc_id };
+}
+
+// יתרות פתיחה: חשבונות בנק, לקוחות פתוחים וספקים פתוחים — פקודה אחת מול "יתרות פתיחה",
+// והחובות הפתוחים נשמרים כמסמכים (בלי רישום נוסף) כדי שאפשר יהיה לגבות/לשלם אותם ולראות אותם בגיול.
+function openingBalances(db, companyId, { date, banks = [], customers = [], suppliers = [] }) {
+  if (!L.validDate(date)) throw L.httpErr(400, 'חובה תאריך תקין');
+  const role = (r) => L.accountByRole(db, companyId, r).id; const lines = []; let docs = 0;
+  const tx = db.transaction(() => {
+    for (const b of banks) { const amt = L.toAg(b.amount); if (!amt) continue;
+      const ba = db.prepare('SELECT * FROM bank_accounts WHERE id = ? AND company_id = ?').get(b.bank_account_id, companyId); if (!ba) throw L.httpErr(400, 'חשבון בנק לא נמצא');
+      lines.push(amt > 0 ? { account_id: ba.account_id, debit: amt, memo: ba.name } : { account_id: ba.account_id, credit: -amt, memo: ba.name }); }
+    const items = (list, kind, ctl) => { for (const c of list) { const amt = L.toAg(c.amount); if (!amt || !String(c.name || '').trim()) continue;
+      if (amt < 0) throw L.httpErr(400, 'סכום חוב פתוח צריך להיות חיובי');
+      const r = createDocument(db, companyId, { kind, date: c.date && L.validDate(c.date) ? c.date : date, contact_name: String(c.name).trim(), total: c.amount, vat_exempt: true, number: `פתיחה-${c.ref ? String(c.ref).trim() : (Date.now() % 100000) + '-' + (docs + 1)}`, description: 'יתרת פתיחה', no_post: true, due_date: c.due_date || null });
+      db.prepare('UPDATE documents SET is_opening = 1 WHERE id = ?').run(r.id); docs++;
+      lines.push(kind === 'sale_invoice' ? { account_id: role(ctl), debit: amt, memo: c.name } : { account_id: role(ctl), credit: amt, memo: c.name }); } };
+    items(customers, 'sale_invoice', 'customers'); items(suppliers, 'purchase_invoice', 'suppliers');
+    if (!lines.length) throw L.httpErr(400, 'לא הוזנו סכומים');
+    const net = lines.reduce((s, l) => s + (l.debit || 0) - (l.credit || 0), 0);
+    lines.push(net > 0 ? { account_id: role('opening'), credit: net } : { account_id: role('opening'), debit: -net });
+    if (net === 0) lines.pop();
+    const entryId = L.postEntry(db, companyId, { date, ref: 'פתיחה', description: 'יתרות פתיחה (הוזנו ידנית)', source: 'opening', lines });
+    audit(db, companyId, 'opening.manual', { date, docs, lines: lines.length });
+    return { entryId, docs };
+  });
+  return tx();
+}
+
 function cancelDocument(db, companyId, id) {
   const doc = db.prepare('SELECT * FROM documents WHERE id = ? AND company_id = ?').get(id, companyId);
   if (!doc) throw L.httpErr(404, 'מסמך לא נמצא');
@@ -229,4 +278,4 @@ function openBalances(db, companyId, side) {
     .all(companyId, side === 'sale' ? 'sale_invoice' : 'purchase_invoice');
 }
 
-module.exports = { vatPart, KINDS, allocationThreshold, createDocument, cancelDocument, listDocuments, getDocument, nextNumber, setSequence, applyPayment, openBalances, paymentAccount };
+module.exports = { cancelReceipt, openingBalances, vatPart, KINDS, allocationThreshold, createDocument, cancelDocument, listDocuments, getDocument, nextNumber, setSequence, applyPayment, openBalances, paymentAccount };

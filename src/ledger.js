@@ -109,9 +109,25 @@ function createCompany(db, data) {
   return Number(tx());
 }
 
+// ספרת ביקורת של ח.פ / עוסק מורשה / ת.ז / מספר עמותה (9 ספרות)
+function validTaxId(v) {
+  const s = String(v || '').replace(/\D/g, ''); if (!s || s.length > 9) return false;
+  const d = s.padStart(9, '0'); let sum = 0;
+  for (let i = 0; i < 9; i++) { let x = Number(d[i]) * (i % 2 ? 2 : 1); if (x > 9) x -= 9; sum += x; }
+  return sum % 10 === 0 && Number(d) > 0;
+}
+// פרטים שחייבים להופיע על חשבונית/קבלה: שם, מספר עוסק/ח.פ/עמותה וכתובת
+function issuerMissing(db, companyId) {
+  const c = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId); const miss = [];
+  if (!c.vat_id || !validTaxId(c.vat_id)) miss.push('vat_id');
+  if (!String(c.address || '').trim()) miss.push('address');
+  return miss;
+}
+
 function updateCompany(db, id, data) {
   const cur = db.prepare('SELECT * FROM companies WHERE id = ?').get(id);
   if (!cur) throw httpErr(404, 'חברה לא נמצאה');
+  if (data.vat_id && String(data.vat_id) !== String(cur.vat_id || '') && !validTaxId(data.vat_id)) throw httpErr(400, 'המספר (ח.פ / עוסק מורשה / עמותה) לא תקין — ספרת הביקורת לא מתאימה. בדוק שהוקלד נכון.');
   const m = { ...cur, ...data };
   db.prepare(`UPDATE companies SET name=@name, vat_id=@vat_id, deductions_file=@deductions_file, address=@address, phone=@phone,
     email=@email, vat_period=@vat_period, advance_rate=@advance_rate, active=@active, notes=@notes, start_date=@start_date, entity_type=@entity_type WHERE id=@id`).run({ ...m, entity_type: m.entity_type === 'nonprofit' ? 'nonprofit' : 'company', start_date: m.start_date || null, advance_rate: Number(m.advance_rate || 0), id });
@@ -209,6 +225,20 @@ function trialBalance(db, companyId, { from, to } = {}) {
   return rows.map(r => ({ ...r, balance: r.debit - r.credit }));
 }
 
+// מאזן לתאריך: נכסים מול התחייבויות והון, והרווח המצטבר שטרם הועבר להון
+function balanceSheet(db, companyId, date) {
+  const tb = trialBalance(db, companyId, { to: date }).filter(r => r.debit || r.credit);
+  const pick = (type, sign) => {
+    const groups = {};
+    for (const r of tb.filter(r => r.type === type)) { const g = r.group_name || TYPE_LABELS[type]; groups[g] = groups[g] || { name: g, total: 0, accounts: [] };
+      const amount = sign * r.balance; if (!amount) continue; groups[g].total += amount; groups[g].accounts.push({ id: r.id, code: r.code, name: r.name, amount }); }
+    const list = Object.values(groups).filter(g => g.accounts.length); return { groups: list, total: list.reduce((s, g) => s + g.total, 0) };
+  };
+  const assets = pick('asset', 1), liabilities = pick('liability', -1), equity = pick('equity', -1);
+  const retained = -tb.filter(r => ['income', 'cogs', 'expense', 'finance', 'other'].includes(r.type)).reduce((s, r) => s + r.balance, 0);
+  return { date, assets, liabilities, equity, retained, totalLiabEq: liabilities.total + equity.total + retained, balanced: Math.abs(assets.total - (liabilities.total + equity.total + retained)) < 2 };
+}
+
 // רווח והפסד לתקופה
 function profitAndLoss(db, companyId, from, to) {
   const tb = trialBalance(db, companyId, { from, to }).filter(r => ['income', 'cogs', 'expense', 'finance', 'other'].includes(r.type) && (r.debit || r.credit));
@@ -257,7 +287,7 @@ function balanceOf(db, accountId, to) {
 }
 
 module.exports = {
-  toAg, fromAg, httpErr, validDate, lockedPeriod, DEFAULT_ACCOUNTS, TYPE_LABELS,
+  toAg, fromAg, httpErr, validDate, lockedPeriod, validTaxId, issuerMissing, balanceSheet, DEFAULT_ACCOUNTS, TYPE_LABELS,
   createCompany, updateCompany, accountByRole, accountByCode, createAccount,
   postEntry, deleteEntry, getEntry, listEntries, trialBalance, profitAndLoss, ledgerCard, balanceOf
 };

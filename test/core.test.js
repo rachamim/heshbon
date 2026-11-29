@@ -8,6 +8,8 @@ const T = require('../src/tax');
 const P = require('../src/payroll');
 const B = require('../src/bank');
 const taxparams = require('../src/taxparams');
+// בבדיקות: כל גוף נפתח עם פרטי עסק תקינים (חובה להפקת מסמך), אלא אם נאמר אחרת
+const _cc = L.createCompany; L.createCompany = (db, d) => _cc(db, { vat_id: '515974020', address: 'הרצל 1, תל אביב', ...d });
 
 function setup() {
   const db = DB.open(':memory:');
@@ -628,3 +630,29 @@ test('בקרה: תיקוני הבוט והבקרים', () => {
   const e = db.prepare('SELECT a.code FROM journal_lines jl JOIN accounts a ON a.id = jl.account_id JOIN documents d ON d.entry_id = jl.entry_id WHERE d.id = ? AND jl.debit > 0').all(fa).map(r => r.code);
   assert.ok(e.includes('1500'));
 });
+
+test('ביטול קבלה, פרטי עסק חובה, יתרות פתיחה ומאזן', () => {
+  const db = DB.open(':memory:'); taxparams.seed(db);
+  const bare = L.createCompany(db, { name: 'בלי פרטים', vat_id: '', address: '' });
+  assert.throws(() => D.createDocument(db, bare, { kind: 'sale_invoice', date: '2026-11-10', contact_name: 'x', net: 10 }), /פרטי העסק/);
+  assert.throws(() => L.updateCompany(db, bare, { vat_id: '123456789' }), /ספרת הביקורת/);
+  const c = L.createCompany(db, { name: 'חברה' });
+  const inv = D.createDocument(db, c, { kind: 'sale_invoice', date: '2026-11-10', contact_name: 'לקוח', net: 1000 }).id;
+  const rc = D.createDocument(db, c, { kind: 'sale_receipt', date: '2026-11-11', contact_name: 'לקוח', total: 1180, invoice_id: inv, payment_method: 'transfer' }).id;
+  assert.strictEqual(db.prepare('SELECT status FROM documents WHERE id = ?').get(inv).status, 'paid');
+  D.cancelReceipt(db, c, rc, 'סכום שגוי');
+  assert.strictEqual(db.prepare('SELECT status FROM documents WHERE id = ?').get(inv).status, 'open');
+  assert.strictEqual(db.prepare('SELECT status FROM documents WHERE id = ?').get(rc).status, 'cancelled');
+  assert.strictEqual(L.balanceOf(db, L.accountByRole(db, c, 'customers').id, '2099-12-31'), 118000); // הלקוח חייב שוב
+  assert.throws(() => D.cancelReceipt(db, c, rc, 'שוב'), /כבר בוטלה/);
+  // יתרות פתיחה
+  const ba = B.createBankAccount ? null : null;
+  const r = D.openingBalances(db, c, { date: '2025-12-31', customers: [{ name: 'לקוח ותיק', ref: '77', amount: 2360 }], suppliers: [{ name: 'ספק ותיק', amount: 500 }] });
+  assert.strictEqual(r.docs, 2);
+  const nextInv = D.createDocument(db, c, { kind: 'sale_invoice', date: '2026-11-12', contact_name: 'x', net: 10 });
+  assert.ok(!String(db.prepare('SELECT number FROM documents WHERE id = ?').get(nextInv.id).number).startsWith('פתיחה'));
+  const bs = L.balanceSheet(db, c, '2026-12-31');
+  assert.ok(bs.balanced, 'מאזן מתאזן');
+  assert.strictEqual(D.openBalances(db, c, 'sale').find(x => x.contact_name === 'לקוח ותיק').open, 236000);
+});
+
