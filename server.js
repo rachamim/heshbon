@@ -74,6 +74,24 @@ function createApp(db) {
     if (p && nm.length >= 2 && !expired) { db.prepare(`UPDATE proposals SET status = 'approved', approved_at = datetime('now'), approved_name = ? WHERE id = ?`).run(String(req.body.name || '').slice(0, 80), p.id); DB.audit(db, p.company_id, 'proposal.approved', { id: p.id, name: req.body.name }); }
     res.redirect(`/d/${req.params.token}`);
   });
+  // מדיניות פרטיות (נדרשת ע"י Google לחיבור מייל בלחיצה)
+  app.get('/privacy', (req, res) => res.type('html').send(`<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>מדיניות פרטיות · קולמוס חשבונות</title>
+<style>body{font-family:Arial,sans-serif;max-width:760px;margin:30px auto;padding:0 18px;line-height:1.7;color:#1c2633}h1{font-size:24px}h2{font-size:18px;margin-top:24px}</style></head><body>
+<h1>מדיניות פרטיות — קולמוס חשבונות</h1>
+<p>קולמוס חשבונות היא תוכנת הנהלת חשבונות פנימית שמותקנת בנפרד לכל עסק. המידע של כל התקנה נשמר רק בשרת של אותה התקנה ואינו משותף עם אף גורם אחר.</p>
+<h2>גישה לתיבת המייל (Google / Microsoft)</h2>
+<p>כשמשתמש מחבר את תיבת המייל שלו, התוכנה קוראת מיילים חדשים כדי לקלוט חשבוניות וקבלות שהגיעו כקבצים מצורפים (PDF ותמונות), ושולחת מהתיבה מסמכים שהמשתמש ביקש לשלוח (חשבונית, קבלה, תזכורת תשלום).</p>
+<p>התוכנה לא מוחקת מיילים, לא משנה אותם ולא שולחת דבר ללא פעולה של המשתמש או הגדרה שלו. תוכן מיילים אינו נמכר, אינו משמש לפרסום ואינו מועבר לצד שלישי. השימוש במידע שמתקבל מ-Google API עומד במדיניות Google API Services User Data Policy, כולל דרישות ה-Limited Use.</p>
+<h2>שמירה ומחיקה</h2>
+<p>ההרשאה נשמרת בשרת ההתקנה בלבד. אפשר לבטל אותה בכל רגע: במסך "חיבורים" בתוכנה, או בהגדרות חשבון Google תחת "אפליקציות של צד שלישי".</p>
+<h2>יצירת קשר</h2><p>rami.damri@gmail.com</p></body></html>`));
+  // חיבור מייל בלחיצה (OAuth): החזרה מ-Google / Microsoft
+  const OA = require('./src/oauth'); OA.init(db);
+  const reqBase = (req) => process.env.PUBLIC_URL || `${req.headers['x-forwarded-proto'] || req.protocol}://${req.headers['x-forwarded-host'] || req.get('host')}`;
+  app.get('/oauth/:provider/callback', async (req, res) => {
+    try { const r = await OA.callback(db, req.params.provider, req.query); DB.audit(db, null, 'mail.oauth', { email: r.email }); res.redirect(`/#/connections?oauth=ok&mail=${encodeURIComponent(r.email)}`); }
+    catch (e) { res.redirect(`/#/connections?oauth=err&msg=${encodeURIComponent(e.message)}`); }
+  });
   app.get('/api/session', (req, res) => { const u = userOf(req); if (u) setSid(res, cookieToken(req));
     if (u && CLOUD && !process.env.PUBLIC_URL) { const b = `${req.headers['x-forwarded-proto'] || req.protocol}://${req.headers['x-forwarded-host'] || req.get('host')}`; if (getSetting('public_base') !== b) setSetting('public_base', b); } res.json({ authed: !!u, user: pub(u), needsSetup: !hasUsers(), cloud: CLOUD }); });
 
@@ -367,7 +385,7 @@ function createApp(db) {
 
   // ---------- מסמכים ----------
   app.get('/api/c/:cid/documents', h((req) => D.listDocuments(db, cid(req), req.query)));
-  app.get('/api/features', h(() => ({ ai: AI.enabled(), version: require('./package.json').version, updates: !!process.env.HESHBON_BASE, hub: HUB.role(), flags: HUB.flags(db) })));
+  app.get('/api/features', h(() => ({ ai: AI.enabled(), version: require('./package.json').version, updates: !!process.env.HESHBON_BASE, hub: HUB.role(), flags: HUB.flags(db), oauth: require('./src/oauth').enabled() })));
   // מה חדש: מה השתנה מאז הפעם האחרונה שהמשתמש ראה
   const CL = require('./src/changelog');
   app.get('/api/whatsnew', h((req) => { const seen = getSetting('seen_version_' + req.user.id); const v = require('./package.json').version; if (!seen) { setSetting('seen_version_' + req.user.id, v); return { items: [] }; } return { items: CL.since(seen), version: v }; }));
@@ -441,9 +459,7 @@ function createApp(db) {
     if (conn) {
       try {
         const cfg = MAIL.cfgOf(conn);
-        const smtpHost = { 'imap.gmail.com': 'smtp.gmail.com', 'outlook.office365.com': 'smtp.office365.com' }[cfg.host] || cfg.host.replace(/^imap\./, 'smtp.');
-        const port = smtpHost === 'smtp.office365.com' ? 587 : 465;
-        const t = require('nodemailer').createTransport({ host: smtpHost, port, secure: port === 465, auth: { user: cfg.user, pass: cfg.pass } });
+        const t = await MAIL.smtpTransport(cfg);
         await t.sendMail({ from: cfg.user, to: REQ_TO(), subject, text });
         db.prepare('UPDATE requests SET sent_ok = 1 WHERE id = ?').run(id);
         return { id, sent: true };
@@ -479,9 +495,7 @@ function createApp(db) {
     const conn = db.prepare(`SELECT * FROM connections WHERE type = 'imap' ORDER BY active DESC, id LIMIT 1`).get();
     if (!conn) return { sent: false, mailto: `mailto:${encodeURIComponent(to || '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}` };
     const cfg = MAIL.cfgOf(conn);
-    const smtpHost = { 'imap.gmail.com': 'smtp.gmail.com', 'outlook.office365.com': 'smtp.office365.com' }[cfg.host] || cfg.host.replace(/^imap\./, 'smtp.');
-    const port = smtpHost === 'smtp.office365.com' ? 587 : 465;
-    await require('nodemailer').createTransport({ host: smtpHost, port, secure: port === 465, auth: { user: cfg.user, pass: cfg.pass } }).sendMail({ from: cfg.user, to, subject, text, attachments });
+    await (await MAIL.smtpTransport(cfg)).sendMail({ from: cfg.user, to, subject, text, attachments });
     return { sent: true, from: cfg.user };
   };
   // ---------- מכירות וגבייה: קישור ללקוח, שליחה, תזכורות, חוזרת, הצעות מחיר, ספקים, רו"ח ----------
@@ -720,7 +734,7 @@ function createApp(db) {
   app.startWhatsApp = () => WA.resume(waCtx());
 
   // ---------- חיבורים ----------
-  const pubConn = (c) => { const cfg = JSON.parse(c.config || '{}'); if (cfg.pass) cfg.pass = '••••••••'; return { ...c, config: cfg, state: undefined }; };
+  const pubConn = (c) => { const cfg = JSON.parse(c.config || '{}'); if (cfg.pass) cfg.pass = '••••••••'; if (cfg.oauth) cfg.oauth = { provider: cfg.oauth.provider }; return { ...c, config: cfg, state: undefined }; };
   // ---------- אשף התחלה ("חבר והתחל") ----------
   app.get('/api/onboarding', h(() => {
     const n = (sql) => db.prepare(sql).get().n;
@@ -745,6 +759,7 @@ function createApp(db) {
     connections: db.prepare('SELECT * FROM connections ORDER BY id').all().map(pubConn),
     ai: { enabled: AI.enabled(), fromEnv: !!process.env.ANTHROPIC_API_KEY },
   })));
+  app.post('/api/oauth/:provider/start', h((req) => { adminOnly(req); return { url: OA.startUrl(req.params.provider, reqBase(req), { user_id: req.user.id, company_id: req.body.company_id || null }) }; }));
   app.post('/api/connections', h((req) => {
     adminOnly(req); const b = req.body; if (!b.type || !b.name) throw L.httpErr(400, 'חסר סוג או שם');
     const r = db.prepare('INSERT INTO connections(type, name, config) VALUES (?,?,?)').run(b.type, b.name, JSON.stringify(b.config || {}));
@@ -752,7 +767,7 @@ function createApp(db) {
   }));
   app.put('/api/connections/:id', h((req) => {
     adminOnly(req); const c = db.prepare('SELECT * FROM connections WHERE id = ?').get(req.params.id); if (!c) throw L.httpErr(404, 'לא נמצא');
-    const old = JSON.parse(c.config || '{}'); const cfg = { ...old, ...(req.body.config || {}) };
+    const old = JSON.parse(c.config || '{}'); const cfg = { ...old, ...(req.body.config || {}) }; if (old.oauth) cfg.oauth = old.oauth; // ההרשאה הקבועה לא נערכת מהמסך
     if (req.body.config && req.body.config.pass === '••••••••') {
       // סיסמה שמורה לא עוברת לשרת אחר: אם הכתובת השתנתה צריך להקליד אותה מחדש
       if ((req.body.config.host && req.body.config.host !== old.host) || (req.body.config.user && req.body.config.user !== old.user)) throw L.httpErr(400, 'שינית שרת או משתמש — צריך להקליד את הסיסמה מחדש');

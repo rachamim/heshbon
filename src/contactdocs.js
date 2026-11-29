@@ -69,7 +69,7 @@ async function findInMail(db, contact, { limit = 40 } = {}) {
   const out = []; const errors = [];
   for (const conn of conns) {
     const cfg = MAIL.cfgOf(conn);
-    const client = new ImapFlow({ host: cfg.host, port: cfg.port, secure: true, auth: { user: cfg.user, pass: cfg.pass }, logger: false, socketTimeout: 90000 });
+    const client = new ImapFlow({ host: cfg.host, port: cfg.port, secure: true, auth: await require('./mail').auth(cfg), logger: false, socketTimeout: 90000 });
     try {
       await client.connect();
       const boxes = await client.list();
@@ -116,7 +116,7 @@ async function importFromMail(db, FILES, company_id, contact, picks) {
   for (const [connId, list] of Object.entries(byConn)) {
     const conn = db.prepare('SELECT * FROM connections WHERE id = ?').get(connId); if (!conn) continue;
     const cfg = MAIL.cfgOf(conn);
-    const client = new ImapFlow({ host: cfg.host, port: cfg.port, secure: true, auth: { user: cfg.user, pass: cfg.pass }, logger: false, socketTimeout: 90000 });
+    const client = new ImapFlow({ host: cfg.host, port: cfg.port, secure: true, auth: await require('./mail').auth(cfg), logger: false, socketTimeout: 90000 });
     try {
       await client.connect();
       const boxes = await client.list();

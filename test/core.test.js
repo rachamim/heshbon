@@ -703,3 +703,23 @@ test('עוסק פטור: קבלות בלבד, בלי מע"מ, מקדמות כר�
   assert.ok(dl.some(x => x.kind === 'advance') && !dl.some(x => x.kind === 'vat'));
   const NP = require('../src/nonprofit'); assert.strictEqual(NP.exemptTurnover(db, c, 2026).turnover, 100000);
 });
+
+test('חיבור מייל בלחיצה (OAuth): קישור, החזרה, שמירה וחידוש טוקן', async () => {
+  const db = DB.open(':memory:'); const OA = require('../src/oauth'); const MAIL = require('../src/mail'); OA.init(db);
+  process.env.GOOGLE_CLIENT_ID = 'cid'; process.env.GOOGLE_CLIENT_SECRET = 'sec';
+  assert.deepStrictEqual(OA.enabled().google, true);
+  const url = new URL(OA.startUrl('google', 'https://x.example', { user_id: 1 }));
+  assert.strictEqual(url.searchParams.get('redirect_uri'), 'https://x.example/oauth/google/callback');
+  assert.ok(url.searchParams.get('scope').includes('https://mail.google.com/'));
+  const idt = 'h.' + Buffer.from(JSON.stringify({ email: 'kobi@gmail.com' })).toString('base64url') + '.s';
+  const orig = global.fetch; let calls = 0;
+  global.fetch = async (u, o) => { calls++; const b = new URLSearchParams(o.body); return { ok: true, status: 200, json: async () => b.get('grant_type') === 'authorization_code' ? { access_token: 'A1', refresh_token: 'R1', id_token: idt, expires_in: 3600 } : { access_token: 'A2', expires_in: 3600 } }; };
+  try {
+    const r = await OA.callback(db, 'google', { code: 'c', state: url.searchParams.get('state') });
+    assert.strictEqual(r.email, 'kobi@gmail.com');
+    const conn = db.prepare('SELECT * FROM connections WHERE id = ?').get(r.id);
+    const cfg = MAIL.cfgOf(conn); assert.strictEqual(cfg.host, 'imap.gmail.com');
+    assert.deepStrictEqual(await MAIL.auth(cfg), { user: 'kobi@gmail.com', accessToken: 'A1' });
+    await assert.rejects(OA.callback(db, 'google', { code: 'c', state: 'bad' }), /פג/);
+  } finally { global.fetch = orig; delete process.env.GOOGLE_CLIENT_ID; delete process.env.GOOGLE_CLIENT_SECRET; }
+});

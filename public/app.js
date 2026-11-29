@@ -1282,7 +1282,7 @@ async function pageSettings(el) {
   }
 }
 
-const AUDIT_LABEL = { 'advance.close': 'סגירת מקדמה', 'advisor.send': 'שליחת מכתב לרשות', 'bank.import': 'ייבוא תנועות בנק', 'bkmv.import': 'ייבוא מבנה אחיד', 'company.create': 'פתיחת חברה', 'company.update': 'עדכון פרטי חברה', 'document.create': 'הפקת מסמך', 'document.delete': 'מחיקת מסמך', 'document.cancel': 'ביטול קבלה', 'opening.manual': 'יתרות פתיחה', 'document.import': 'ייבוא מסמך', 'employee.agreement': 'הסכם עובד', 'entry.delete': 'מחיקת פקודת יומן', 'filing.reopen': 'פתיחה מחדש של דיווח', 'filing.status': 'עדכון מצב דיווח', 'payroll.post': 'רישום שכר', 'payroll.unpost': 'ביטול רישום שכר', 'proposal.approved': 'לקוח אישר הצעה', 'related.opening': 'יתרת פתיחה לצד קשור', 'reminder.auto': 'תזכורת תשלום נשלחה', 'user.create': 'משתמש חדש', 'user.forgot': 'בקשת איפוס סיסמה', 'user.recover': 'שחזור כניסת מנהל', 'user.reset': 'איפוס סיסמה', 'user.update': 'עדכון משתמש', 'vat.close': 'סגירת תקופת מע"מ' };
+const AUDIT_LABEL = { 'advance.close': 'סגירת מקדמה', 'advisor.send': 'שליחת מכתב לרשות', 'bank.import': 'ייבוא תנועות בנק', 'bkmv.import': 'ייבוא מבנה אחיד', 'company.create': 'פתיחת חברה', 'company.update': 'עדכון פרטי חברה', 'document.create': 'הפקת מסמך', 'document.delete': 'מחיקת מסמך', 'document.cancel': 'ביטול קבלה', 'opening.manual': 'יתרות פתיחה', 'document.import': 'ייבוא מסמך', 'employee.agreement': 'הסכם עובד', 'entry.delete': 'מחיקת פקודת יומן', 'filing.reopen': 'פתיחה מחדש של דיווח', 'filing.status': 'עדכון מצב דיווח', 'payroll.post': 'רישום שכר', 'payroll.unpost': 'ביטול רישום שכר', 'proposal.approved': 'לקוח אישר הצעה', 'related.opening': 'יתרת פתיחה לצד קשור', 'reminder.auto': 'תזכורת תשלום נשלחה', 'user.create': 'משתמש חדש', 'mail.oauth': 'חיבור תיבת מייל בלחיצה', 'user.forgot': 'בקשת איפוס סיסמה', 'user.recover': 'שחזור כניסת מנהל', 'user.reset': 'איפוס סיסמה', 'user.update': 'עדכון משתמש', 'vat.close': 'סגירת תקופת מע"מ' };
 const AUDIT_FIELD = { kind: (v) => KIND_LABEL[v] || v, number: (v) => v ? 'מס׳ ' + v : '', total: (v) => typeof v === 'number' ? (v / 100).toLocaleString('he-IL', { minimumFractionDigits: 2 }) + ' ₪' : '', name: (v) => v, username: (v) => 'משתמש ' + v, period: (v) => 'תקופה ' + v, gross: (v) => 'ברוטו ' + (v / 100).toLocaleString('he-IL') + ' ₪', count: (v) => v + ' שורות', status: (v) => v };
 function auditText(details) { if (!details) return ''; let o; try { o = typeof details === 'string' ? JSON.parse(details) : details; } catch { return String(details); } if (!o || typeof o !== 'object') return String(o);
   return Object.entries(o).filter(([k, v]) => v != null && k !== 'id' && AUDIT_FIELD[k]).map(([k, v]) => AUDIT_FIELD[k](v)).filter(Boolean).join(' · '); }
@@ -1404,10 +1404,14 @@ async function pageConnections(el) {
   <div class="grid2">
     <div class="card"><h2>📧 מייל — קליטת חשבוניות אוטומטית</h2>
       <p class="muted small">מחברים את תיבת המייל הקיימת של המשתמש. כל 10 דקות התוכנה בודקת מיילים חדשים, וקבצים מצורפים (PDF ותמונות) עוברים ל"תיבת קליטה". מה שלא נראה כמו חשבונית, קבלה או הזמנה — מוסתר לבד.</p>
-      ${mails.map(c => `<div class="card" style="margin:8px 0"><div class="row between"><b>${e(c.name)}</b><span class="${c.active ? 'ok' : 'muted'}">${c.active ? '● פעיל' : 'מושהה'}</span></div>
+      ${qp('oauth') === 'ok' ? `<div class="alert ok">✔ התיבה ${e(qp('mail') || '')} חוברה. הקליטה מתחילה בדקות הקרובות.</div>` : qp('oauth') === 'err' ? `<div class="alert warn">החיבור לא הושלם: ${e(qp('msg') || '')}</div>` : ''}
+      ${mails.map(c => `<div class="card" style="margin:8px 0"><div class="row between"><b>${e(c.name)}</b>${c.config.oauth ? ' <span class="pill info">מחובר בלחיצה</span>' : ''}<span class="${c.active ? 'ok' : 'muted'}">${c.active ? '● פעיל' : 'מושהה'}</span></div>
         <div class="muted small">${e(c.config.user || '')} · תיקייה: ${e(c.config.folder || 'INBOX')}${c.last_run ? ` · נבדק ${e(c.last_run)}: ${e(c.last_status || '')}` : ''}</div>
         <div class="row" style="margin-top:8px"><button class="small primary" data-sync="${c.id}">בדוק עכשיו</button><button class="small" data-edit="${c.id}">ערוך</button><button class="small" data-del="${c.id}">מחק</button></div></div>`).join('') || '<div class="muted">אין עדיין תיבת מייל מחוברת.</div>'}
-      <button class="primary" id="addmail" style="margin-top:10px">+ חבר תיבת מייל</button></div>
+      ${state.features?.oauth?.google || state.features?.oauth?.microsoft ? `<div class="row" style="margin-top:10px">${state.features.oauth.google ? '<button class="primary" data-oauth="google">התחבר עם Google</button>' : ''}${state.features.oauth.microsoft ? '<button class="primary" data-oauth="microsoft">התחבר עם Outlook</button>' : ''}</div>
+        <p class="small muted">בלחיצה: נפתח חלון של גוגל, בוחרים חשבון ומאשרים — וזהו. בלי סיסמת אפליקציה.</p>
+        <details><summary class="small">דרך אחרת: עם סיסמת אפליקציה</summary><button id="addmail" style="margin-top:8px">+ חבר תיבת מייל</button></details>`
+      : '<button class="primary" id="addmail" style="margin-top:10px">+ חבר תיבת מייל</button>'}</div>
 
     <div class="card" id="wacard"><h2>💬 ווטסאפ — קליטת חשבוניות</h2><div class="muted">טוען…</div></div>
 
@@ -1434,6 +1438,7 @@ async function pageConnections(el) {
       <div class="row"><a class="btn" href="#/settings?t=import">ייבוא</a><a class="btn" href="#/reports">ייצוא לרו"ח</a></div></div>
   </div>`;
   $('#addmail', el).onclick = () => mailModal();
+  $$('[data-oauth]', el).forEach(b => b.onclick = async () => { try { const r = await post(`/api/oauth/${b.dataset.oauth}/start`, { company_id: null }); location.href = r.url; } catch (ex) { fail(ex); } });
   waCard($('#wacard', el));
   if ($('#fopen', el)) $('#fopen', el).onclick = () => post('/api/folders/open').catch(fail);
   if ($('#fscan', el)) $('#fscan', el).onclick = async () => { try { const r = await post('/api/folders/scan'); toast(`נקלטו ${r.documents} מסמכים ו-${r.txns} תנועות בנק${r.errors.length ? ' · ' + r.errors.length + ' שגיאות' : ''}`, !!r.errors.length); render(); } catch (ex) { fail(ex); } };

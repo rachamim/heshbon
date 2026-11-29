@@ -9,7 +9,7 @@ const jobs = {};
 
 async function run(db, FILES, conn, items, job) {
   const cfg = MAIL.cfgOf(conn);
-  const client = new ImapFlow({ host: cfg.host, port: cfg.port, secure: true, auth: { user: cfg.user, pass: cfg.pass }, logger: false, socketTimeout: 120000 });
+  const client = new ImapFlow({ host: cfg.host, port: cfg.port, secure: true, auth: await require('./mail').auth(cfg), logger: false, socketTimeout: 120000 });
   await client.connect();
   try {
     const boxes = await client.list();

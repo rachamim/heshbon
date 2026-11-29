@@ -12,11 +12,27 @@ const PRESETS = {
 function cfgOf(conn) {
   const c = JSON.parse(conn.config || '{}');
   const p = PRESETS[c.provider] || {};
-  return { host: c.host || p.host, port: Number(c.port || p.port || 993), user: c.user, pass: c.pass, folder: c.folder || 'INBOX', since: c.since || null, company_id: c.company_id || null };
+  return { id: conn.id, host: c.host || p.host, port: Number(c.port || p.port || 993), user: c.user, pass: c.pass, oauth: c.oauth || null, folder: c.folder || 'INBOX', since: c.since || null, company_id: c.company_id || null };
+}
+// פרטי ההתחברות: סיסמת אפליקציה, או טוקן (חיבור בלחיצה עם Google / Outlook)
+async function auth(cfg) {
+  if (cfg.oauth && cfg.oauth.refresh_token) return { user: cfg.user, accessToken: await require('./oauth').accessToken(cfg.id, cfg.oauth) };
+  return { user: cfg.user, pass: cfg.pass };
+}
+// שליחת מייל מהתיבה המחוברת
+async function smtpTransport(cfg) {
+  const OA = require('./oauth');
+  if (cfg.oauth && cfg.oauth.refresh_token) {
+    const p = OA.PROVIDERS[cfg.oauth.provider];
+    return require('nodemailer').createTransport({ host: p.smtp.host, port: p.smtp.port, secure: p.smtp.secure, auth: { type: 'OAuth2', user: cfg.user, accessToken: await OA.accessToken(cfg.id, cfg.oauth) } });
+  }
+  const smtpHost = { 'imap.gmail.com': 'smtp.gmail.com', 'outlook.office365.com': 'smtp.office365.com' }[cfg.host] || cfg.host.replace(/^imap\./, 'smtp.');
+  const port = smtpHost === 'smtp.office365.com' ? 587 : 465;
+  return require('nodemailer').createTransport({ host: smtpHost, port, secure: port === 465, auth: { user: cfg.user, pass: cfg.pass } });
 }
 
 async function withClient(cfg, fn) {
-  const client = new ImapFlow({ host: cfg.host, port: cfg.port, secure: true, auth: { user: cfg.user, pass: cfg.pass }, logger: false, socketTimeout: 60000 });
+  const client = new ImapFlow({ host: cfg.host, port: cfg.port, secure: true, auth: await auth(cfg), logger: false, socketTimeout: 60000 });
   await client.connect();
   try { return await fn(client); } finally { try { await client.logout(); } catch { } }
 }
@@ -24,7 +40,7 @@ async function withClient(cfg, fn) {
 // בדיקת חיבור — מחזיר את רשימת התיקיות
 async function test(conn) {
   const cfg = cfgOf(conn);
-  if (!cfg.host || !cfg.user || !cfg.pass) throw new Error('חסרים פרטי חיבור');
+  if (!cfg.host || !cfg.user || (!cfg.pass && !cfg.oauth)) throw new Error('חסרים פרטי חיבור');
   return withClient(cfg, async (client) => (await client.list()).map(b => b.path));
 }
 
@@ -70,4 +86,4 @@ async function sync(db, FILES, conn) {
   return { scanned, added };
 }
 
-module.exports = { PRESETS, test, sync, cfgOf };
+module.exports = { auth, smtpTransport, PRESETS, test, sync, cfgOf };
