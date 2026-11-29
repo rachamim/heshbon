@@ -569,3 +569,36 @@ test('הסדרים עם רשויות: לוח תשלומים, סימון שולם
   assert.equal(ARR.list(db, cid)[0].status, 'done');
   assert.throws(() => ARR.save(db, cid, { authority: 'מע"מ' }));
 });
+
+test('נכסים והתחייבויות: תיוק אוטומטי, תזרים, תזכורות, התראת רכב, חריגה', () => {
+  const A = require('../src/assets'); const CF = require('../src/cashflow');
+  const { db, cid } = setup(); A.ensure(db);
+  const t = new Date(Date.now() + 2 * 3600e3).toISOString().slice(0, 10);
+  const soon = new Date(Date.now() + 10 * 864e5).toISOString().slice(0, 10);
+  const nextM = A.addMonths(t, 1);
+  // חשבון חשמל לפי מילת זיהוי
+  const el = A.save(db, cid, { kind: 'utility', name: 'חשמל — המחסן', match_text: 'חברת החשמל', details: { provider: 'חברת החשמל' }, items: [{ type: 'payment', title: 'חשבון', amount: 800, every_months: 2, next_date: nextM }] });
+  // רכב פרטי צמוד לעובד בלי שווי
+  const emp = db.prepare(`INSERT INTO employees(company_id, name, base_salary) VALUES (?, 'אבי', 800000)`).run(cid).lastInsertRowid;
+  const car = A.save(db, cid, { kind: 'vehicle', name: 'טויוטה', details: { plate: '12-345-67', license_type: 'private', employee_id: emp }, items: [{ type: 'expiry', title: 'טסט', next_date: soon, remind_days: 30 }, { type: 'expiry', title: 'ביטוח חובה', next_date: '2099-01-01' }] });
+  // חשבונות שמגיעים — מתויקים לבד
+  const docs = [];
+  for (const [d, tot] of [['2026-01-10', 500], ['2026-03-10', 520], ['2026-05-10', 480], ['2026-07-10', 900]]) docs.push(D.createDocument(db, cid, { kind: 'purchase_invoice', date: d, contact_name: 'חברת החשמל לישראל', total: tot }).id);
+  const other = D.createDocument(db, cid, { kind: 'purchase_invoice', date: '2026-07-11', contact_name: 'ספק אחר', total: 100 }).id;
+  assert.equal(db.prepare('SELECT asset_id FROM documents WHERE id = ?').get(docs[0]).asset_id, el.id);
+  assert.equal(db.prepare('SELECT asset_id FROM documents WHERE id = ?').get(other).asset_id, null);
+  const l = A.list(db, cid); const elA = l.find(a => a.id === el.id); const carA = l.find(a => a.id === car.id);
+  assert.equal(elA.docs.length, 4); assert.ok(elA.anomaly && elA.anomaly.pct >= 70); assert.equal(elA.monthly, 40000);
+  assert.ok(carA.alerts.some(x => x.level === 'bad'));
+  // תזכורות: טסט בעוד 10 ימים + התראת רכב; ביטוח ב-2099 — לא
+  const r = A.reminders(db, cid);
+  assert.ok(r.some(x => x.label.startsWith('טסט'))); assert.ok(!r.some(x => x.label.startsWith('ביטוח חובה'))); assert.ok(r.some(x => x.alert));
+  // חידוש: הטסט עובר שנה קדימה
+  const testItem = carA.items.find(i => i.title === 'טסט'); assert.equal(A.renew(db, cid, testItem.id).next_date, A.addMonths(soon, 12));
+  // שווי בתלוש ← ההתראה נעלמת
+  db.prepare('UPDATE employees SET car_value = 300000 WHERE id = ?').run(emp);
+  assert.ok(!A.list(db, cid).find(a => a.id === car.id).alerts.length);
+  // תזרים
+  const ev = CF.forecast(db, cid, { weeks: 13 }).rows.flatMap(x => x.events).filter(e => e.type === 'fixed');
+  assert.ok(ev.length >= 1 && ev.every(e => e.amount === -80000) && ev[0].label.includes('חשמל'));
+});

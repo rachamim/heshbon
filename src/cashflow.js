@@ -143,6 +143,8 @@ function forecast(db, companyId, { weeks = 13, today = iso(Date.now()), minBalan
     } catch { amt = 0; }
     push(x.due_date, -Math.abs(amt || 0), `${x.kind_label} ${x.period_label}`, 'tax');
   }
+  // נכסים והתחייבויות קבועות (שכירות, ארנונה, חשמל, ביטוחים, מנויים)
+  { try { const A = require('./assets'); A.ensure(db); for (const e of A.cashEvents(db, companyId, today, end)) push(e.date, e.amount, e.label, 'fixed'); } catch { } }
   // הסדרי תשלומים עם רשויות
   { const ARR = require('./arrangements'); try { ARR.ensure(db); for (const p of ARR.upcoming(db, companyId, end)) push(p.due_date, -p.amount, ARR.label(p), 'arrangement'); } catch { } }
   // שכר נטו — לפי המשכורת האחרונה, ב־9 לכל חודש

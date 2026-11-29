@@ -95,6 +95,7 @@ const ROUTES = {
   'payables': ['תשלומים לספקים', pagePayables, '💸'],
   'bank': ['בנק ואשראי', pageBank, '🏦'],
   'cashflow': ["תזרים וצ'קים", pageCashflow, '💧'],
+  'assets': ['נכסים והתחייבויות', pageAssets, '🚗'],
   'authorities': ['דיווחים לרשויות', pageReportsCenter, '🏛'],
   'arrangements': ['הסדרים עם רשויות', pageArrangements, '🤝'],
   'vat': ['מע"מ ומקדמות', pageVat, '📤'],
@@ -256,6 +257,9 @@ async function pageDashboard(el) {
   const ob = await onboardingCard();
   const noMail = state.user && !state.user.email ? `<div class="alert info row" id="mymail">🔑 כדי שתוכל לאפס סיסמה אם תשכח — רשום את המייל שלך: <input type="email" id="mymailv" dir="ltr" placeholder="name@gmail.com" style="max-width:260px"><button class="small primary" id="mymails">שמור</button></div>` : '';
   el.innerHTML = `<h1>לוח בקרה</h1>${noMail}${ob}
+    ${d.fixedReminders && d.fixedReminders.length ? `<div class="card"><h2>📅 חידושים ותזכורות — רכבים, ביטוחים, חוזים</h2><table><tr><th>מועד</th><th>חברה</th><th>מה</th><th></th></tr>
+      ${d.fixedReminders.map(r => `<tr><td class="${r.overdue || r.alert ? 'neg' : ''}">${r.alert ? '⚠' : fmtDate(r.due_date) + (r.overdue ? ' — עבר!' : '')}</td><td>${e(r.company)}</td><td>${e(r.label)}</td>
+        <td>${r.id ? `<button class="small" data-renew="${r.id}" data-rc="${r.company_id}">חודש ✓</button>` : `<a class="small" href="#/assets?k=vehicle" data-go-co="${r.company_id}">לטפל ←</a>`}</td></tr>`).join('')}</table><div class="small" style="margin-top:8px"><a href="#/assets">לכל הנכסים וההתחייבויות ←</a></div></div>` : ''}
     ${d.arrangements && d.arrangements.length ? `<div class="card"><h2>🤝 הסדרים — תשלומים ב-30 הימים הקרובים</h2><table><tr><th>מועד</th><th>חברה</th><th>מה</th><th>סכום</th><th></th></tr>
       ${d.arrangements.map(p => `<tr><td class="${p.overdue ? 'neg' : ''}">${fmtDate(p.due_date)}${p.overdue ? ' — באיחור!' : ''}</td><td>${e(p.company)}</td><td>${e(p.label)}</td><td>${money(p.amount)}</td>
         <td><button class="small" data-arrpaid="${p.id}" data-arrc="${p.company_id}">שולם ✓</button></td></tr>`).join('')}</table><div class="small" style="margin-top:8px"><a href="#/arrangements">לכל ההסדרים ←</a></div></div>` : ''}
@@ -276,6 +280,8 @@ async function pageDashboard(el) {
       ${c.entity_type !== 'nonprofit' && !c.advance_rate && c.profit > 0 ? `<div class="alert bad" style="margin:10px 0 0">החברה ברווח אבל שיעור המקדמות הוא 0%. מצטבר חוב מס. <a data-go="${c.id}" data-r="settings">עדכן שיעור</a></div>` : ''}
     </div>`).join('')}</div>`;
   bindOnboardingCard(el);
+  $$('[data-renew]', el).forEach(b => b.onclick = async () => { const nd = prompt('חודש! מה התאריך הבא? (ריק = עוד שנה)', ''); if (nd === null) return; try { const r = await post(`/api/c/${b.dataset.rc}/asset-items/${b.dataset.renew}/renew`, { next_date: nd || undefined }); toast('המועד הבא: ' + fmtDate(r.next_date)); render(); } catch (ex) { fail(ex); } });
+  $$('[data-go-co]', el).forEach(a => a.onclick = () => { state.cid = Number(a.dataset.goCo); localStorage.setItem('cid', state.cid); });
   $$('[data-arrpaid]', el).forEach(b => b.onclick = async () => { try { await post(`/api/c/${b.dataset.arrc}/arrangement-payments/${b.dataset.arrpaid}/paid`, {}); toast('סומן כשולם'); render(); } catch (ex) { fail(ex); } });
   if ($('#mymails', el)) $('#mymails', el).onclick = async () => { try { await put('/api/me/email', { email: $('#mymailv', el).value }); state.user.email = $('#mymailv', el).value; $('#mymail', el).remove(); toast('נשמר'); } catch (ex) { fail(ex); } };
   $$('[data-go]', el).forEach(a => a.onclick = async () => { state.cid = Number(a.dataset.go); localStorage.setItem('cid', state.cid); await loadAccounts(); location.hash = '#/' + a.dataset.r; render(); });
@@ -488,13 +494,16 @@ async function viewDoc(id) {
       <p class="hint" style="margin-top:30px">מסמך ממוחשב</p></div>`
     : `<div class="grid c3"><div class="stat">ספק<b style="direction:rtl">${e(d.contact_name)}</b></div><div class="stat">תאריך<b>${fmtDate(d.date)}</b></div><div class="stat">מספר<b>${e(d.number || '—')}</b></div>
       <div class="stat">לפני מע"מ<b>${money(d.net)}</b></div><div class="stat">מע"מ (${d.vat_deductible_pct}% מקוזז)<b>${money(d.vat)}</b></div><div class="stat">סה"כ<b>${money(d.total)}</b></div></div>
-      <p>${e(d.description || '')}</p>${d.file_name ? `<p><a href="${C(`/documents/${d.id}/file`)}" target="_blank">📎 פתח את קובץ החשבונית</a></p>` : ''}`;
+      <p>${e(d.description || '')}</p>${d.file_name ? `<p><a href="${C(`/documents/${d.id}/file`)}" target="_blank">📎 פתח את קובץ החשבונית</a></p>` : ''}
+      <div class="row small no-print" id="dasset"></div>`;
   modal(d.kind_label, body + `<div class="actions no-print">${sale ? '<button class="primary" id="dsend">📤 שלח ללקוח</button><button onclick="window.print()">🖨 הדפסה / PDF</button>' : ''}
     ${d.kind.startsWith('sale_invoice') ? `<button id="alloc" class="${!d.allocation_number && d.net > 500000 ? 'primary' : ''}">🧾 ${d.allocation_number ? 'מספר הקצאה' : 'בקשת מספר הקצאה'}</button>` : ''}
     ${!sale ? '<button class="danger" id="delete">מחק</button>' : ''}<button data-close>סגור</button></div>`, {
     wide: true, onOpen: (m, close) => {
       if ($('#alloc', m)) $('#alloc', m).onclick = () => { close(); allocationModal(d); };
       if ($('#dsend', m)) $('#dsend', m).onclick = () => { close(); sendModal('documents', d.id); };
+      if ($('#dasset', m)) api(C('/assets')).then(ax => { if (!ax.list.length) return; $('#dasset', m).innerHTML = `📁 שייך ל: <select id="dass"><option value="">—</option>${ax.list.map(a => `<option value="${a.id}" ${d.asset_id === a.id ? 'selected' : ''}>${ax.kinds[a.kind].icon} ${e(a.name)}</option>`).join('')}</select>`;
+        $('#dass', m).onchange = async (ev) => { await post(C(`/documents/${d.id}/asset`), { asset_id: ev.target.value || null }); toast('שויך'); }; }).catch(() => { });
       if ($('#delete', m)) $('#delete', m).onclick = async () => { if (!confirm('למחוק את החשבונית ואת הרישום שלה?')) return; try { await del(C(`/documents/${id}`)); close(); render(); } catch (ex) { fail(ex); } };
     }
   });
@@ -2138,6 +2147,81 @@ function arrangementModal(a, d) {
       };
       if ($('#ardone', m)) $('#ardone', m).onclick = async () => { await post(C(`/arrangements/${a.id}/status`), { status: a.status === 'active' ? 'done' : 'active' }); close(); render(); };
       if ($('#ardel', m)) $('#ardel', m).onclick = async () => { if (!confirm('למחוק את ההסדר וכל לוח התשלומים?')) return; await del(C(`/arrangements/${a.id}`)); close(); render(); };
+    }
+  });
+}
+
+// ---------- נכסים והתחייבויות קבועות ----------
+async function pageAssets(el) {
+  const k = qp('k') || 'vehicle';
+  const d = await api(C('/assets'));
+  const list = d.list.filter(a => a.kind === k);
+  const total = d.list.filter(a => a.active).reduce((s, a) => s + a.monthly, 0);
+  const itemRow = (i) => `<tr><td>${i.type === 'payment' ? '💳' : '📅'} ${e(i.title)}</td><td>${i.type === 'payment' ? `${money(i.amount)} · ${i.every_months === 1 ? 'כל חודש' : i.every_months === 12 ? 'פעם בשנה' : i.every_months ? `כל ${i.every_months} חודשים` : 'פעם אחת'}` : ''}</td>
+    <td class="${i.days_left != null && i.days_left < 0 ? 'neg' : i.days_left != null && i.days_left <= i.remind_days ? 'warn' : ''}">${i.next_date ? (i.type === 'payment' ? 'הבא: ' : 'עד ') + fmtDate(i.next_date) : '<span class="muted">חסר תאריך</span>'}${i.type === 'expiry' && i.days_left != null ? (i.days_left < 0 ? ' — עבר!' : ` (עוד ${i.days_left} ימים)`) : ''}</td>
+    <td>${i.type === 'expiry' ? `<button class="small" data-ren="${i.id}">חודש ✓</button>` : ''}</td></tr>`;
+  const card = (a) => {
+    const dt = a.details; const facts = [];
+    if (a.kind === 'vehicle') { if (dt.plate) facts.push('מ.ר ' + dt.plate); if (dt.license_type) facts.push(d.license[dt.license_type]); if (dt.employee_id) { const emp = d.employees.find(x => x.id === Number(dt.employee_id)); if (emp) facts.push('צמוד ל' + emp.name); } if (dt.leasing) facts.push('ליסינג: ' + dt.leasing); }
+    if (a.kind === 'property') { if (dt.address) facts.push(dt.address); if (dt.landlord) facts.push('משכיר: ' + dt.landlord); if (dt.deposit) facts.push('ערבות: ' + dt.deposit); }
+    if (a.kind === 'utility' || a.kind === 'insurance' || a.kind === 'subscription') { if (dt.provider) facts.push(dt.provider); if (dt.ref) facts.push('מס׳ ' + dt.ref); }
+    return `<div class="card ${a.active ? '' : 'muted'}"><div class="row between"><div><h2 style="margin:0">${e(a.name)}${a.active ? '' : ' (לא פעיל)'}</h2><div class="small muted">${facts.map(e).join(' · ')}${a.contact_name ? ' · ספק: ' + e(a.contact_name) : ''}</div></div>
+      <div class="row">${a.monthly ? `<span class="pill">${money(a.monthly)} לחודש</span>` : ''}<button class="small" data-ased="${a.id}">ערוך</button></div></div>
+      ${a.alerts.map(x => `<div class="alert ${x.level === 'bad' ? 'bad' : 'warn'} small" style="margin-top:6px">⚠ ${e(x.text)}</div>`).join('')}
+      ${a.anomaly ? `<div class="alert warn small" style="margin-top:6px">📈 החשבון האחרון (${fmtDate(a.anomaly.date)}) גבוה ב-${a.anomaly.pct}% מהממוצע: ${money(a.anomaly.last)} מול ${money(a.anomaly.avg)}</div>` : ''}
+      ${a.items.length ? `<table style="margin-top:6px">${a.items.map(itemRow).join('')}</table>` : '<div class="small muted">אין תשלומים או מועדים — "ערוך" כדי להוסיף.</div>'}
+      ${a.docs.length ? `<details style="margin-top:6px"><summary class="small">📁 חשבונות שתויקו (${a.docs.length})</summary><table>${a.docs.map(x => `<tr><td>${fmtDate(x.date)}</td><td>${e(x.contact_name || '')} ${e(x.number || '')}</td><td>${money(x.total)}</td><td><a class="small" data-vd="${x.id}">פתח</a></td></tr>`).join('')}</table></details>` : ''}</div>`;
+  };
+  el.innerHTML = `<div class="row between"><h1>נכסים והתחייבויות · ${e(company().name)}</h1><button class="primary" id="asadd">+ ${d.kinds[k].one} חדש</button></div>
+    <p class="muted">כל מה שחוזר, מתחדש ונגמר — במקום אחד. תשלומים קבועים נכנסים לתזרים (${money(total)} לחודש בסך הכל), מועדי טסט, ביטוח וחוזים מופיעים בלוח הבקרה לפני שהם פגים, וחשבון ספק שמגיע מתויק לבד לפריט שלו.</p>
+    <div class="tabs">${Object.entries(d.kinds).map(([kk, v]) => `<a class="${k === kk ? 'active' : ''}" href="#/assets?k=${kk}">${v.icon} ${v.label} (${d.list.filter(a => a.kind === kk).length})</a>`).join('')}</div>
+    ${list.length ? list.map(card).join('') : `<div class="card empty">עוד אין ${d.kinds[k].label}. לחצו "+ ${d.kinds[k].one} חדש".</div>`}`;
+  $('#asadd').onclick = () => assetModal({ kind: k, details: {}, items: d.templates[k].map(t => ({ ...t })) }, d);
+  $$('[data-ased]', el).forEach(b => b.onclick = () => assetModal(d.list.find(a => a.id === Number(b.dataset.ased)), d));
+  $$('[data-vd]', el).forEach(b => b.onclick = () => viewDoc(Number(b.dataset.vd)));
+  $$('[data-ren]', el).forEach(b => b.onclick = async () => { const nd = prompt('חודש! מה התאריך הבא? (ריק = עוד שנה)', ''); if (nd === null) return; try { await post(C(`/asset-items/${b.dataset.ren}/renew`), { next_date: nd || undefined }); render(); } catch (ex) { fail(ex); } });
+}
+async function assetModal(a, d) {
+  const dl = await contactsDatalist('supplier'); const contacts = await api(C('/contacts')).catch(() => []);
+  const dt = a.details || {}; const k = a.kind;
+  const f = (name, label, val, attrs = '') => `<label class="f">${label}<input name="d_${name}" value="${e(val || '')}" ${attrs}></label>`;
+  const specific = {
+    vehicle: `${f('plate', 'מספר רישוי', dt.plate, 'dir="ltr"')}
+      <label class="f">סוג לפי רישיון הרכב<select name="d_license_type"><option value="">—</option>${Object.entries(d.license).map(([kk, l]) => `<option value="${kk}" ${dt.license_type === kk ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="f">צמוד לעובד<select name="d_employee_id"><option value="">— לא צמוד —</option>${d.employees.map(x => `<option value="${x.id}" ${Number(dt.employee_id) === x.id ? 'selected' : ''}>${e(x.name)}${x.car_value ? '' : ' (אין שווי בתלוש!)'}</option>`).join('')}</select></label>
+      ${f('model', 'יצרן ודגם', dt.model)}${f('leasing', 'ליסינג / בעלות', dt.leasing, 'placeholder="למשל: בבעלות החברה / ליסינג אלבר"')}`,
+    property: `${f('address', 'כתובת', dt.address)}${f('landlord', 'משכיר / בעלים', dt.landlord)}${f('deposit', 'ערבות / ביטחונות', dt.deposit)}${f('arnona_no', 'מספר נכס בארנונה', dt.arnona_no, 'dir="ltr"')}`,
+    utility: `${f('provider', 'ספק (חברת החשמל, מי אביבים...)', dt.provider)}${f('ref', 'מספר חוזה / חשבון צרכן', dt.ref, 'dir="ltr"')}${f('site', 'לאיזה נכס', dt.site)}`,
+    insurance: `${f('provider', 'חברת ביטוח / גוף מנפיק', dt.provider)}${f('ref', 'מספר פוליסה / רישיון', dt.ref, 'dir="ltr"')}${f('agent', 'סוכן', dt.agent)}`,
+    subscription: `${f('provider', 'ספק', dt.provider)}${f('ref', 'מספר לקוח', dt.ref, 'dir="ltr"')}${f('card', 'באיזה כרטיס / חשבון', dt.card)}`,
+  }[k];
+  const itemRow = (i) => `<tr><td><select name="i_type"><option value="expiry" ${i.type !== 'payment' ? 'selected' : ''}>📅 מועד / תפוגה</option><option value="payment" ${i.type === 'payment' ? 'selected' : ''}>💳 תשלום קבוע</option></select></td>
+    <td><input name="i_title" value="${e(i.title || '')}"></td><td><input name="i_amount" type="number" step="0.01" value="${i.amount ? (i.id ? i.amount / 100 : i.amount) : ''}" placeholder="₪" style="width:90px"></td>
+    <td><select name="i_every">${[[0, 'פעם אחת'], [1, 'כל חודש'], [2, 'כל חודשיים'], [3, 'כל 3 חודשים'], [6, 'כל חצי שנה'], [12, 'כל שנה']].map(([v, l]) => `<option value="${v}" ${Number(i.every_months || 0) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+    <td><input name="i_next" type="date" value="${i.next_date || ''}"></td><td><input name="i_remind" type="number" value="${i.remind_days || 30}" style="width:60px" title="כמה ימים לפני להזכיר"></td>
+    <td><input type="hidden" name="i_id" value="${i.id || ''}"><button type="button" class="small x">×</button></td></tr>`;
+  modal(`${d.kinds[k].icon} ${a.id ? 'עריכת' : 'הוספת'} ${d.kinds[k].one}`, `<form id="asf">${dl}<div class="form c3">
+      <label class="f">שם<input name="name" required value="${e(a.name || '')}" placeholder="${{ vehicle: 'למשל: טויוטה של אבי', property: 'למשל: המחסן באזור התעשייה', utility: 'למשל: חשמל — המחסן', insurance: 'למשל: ביטוח חבות מעבידים', subscription: 'למשל: Office 365' }[k]}"></label>
+      ${specific}
+      <label class="f">ספק / חברה (חשבונות ממנו יתויקו לכאן)<select name="contact_id"><option value="">—</option>${contacts.filter(c => c.kind !== 'customer').map(c => `<option value="${c.id}" ${a.contact_id === c.id ? 'selected' : ''}>${e(c.name)}</option>`).join('')}</select></label>
+      <label class="f">מילות זיהוי בחשבון (מופרד בפסיק)<input name="match_text" value="${e(a.match_text || '')}" placeholder="למשל: חברת החשמל, 346123"></label>
+      ${a.id ? `<label class="chk"><input type="checkbox" name="active" ${a.active ? 'checked' : ''}> פעיל</label>` : ''}
+      <label class="f full">הערות<textarea name="notes" rows="2">${e(a.notes || '')}</textarea></label></div>
+    <h3 style="margin-top:12px">תשלומים ומועדים</h3><p class="small muted">"מועד" = טסט, ביטוח, סיום חוזה — מופיע בלוח הבקרה לפני שהוא פג. "תשלום קבוע" = נכנס לתזרים.</p>
+    <table class="lines"><tr><th>סוג</th><th>מה</th><th>סכום</th><th>כל כמה</th><th>תאריך (הבא)</th><th>להזכיר (ימים)</th><th></th></tr><tbody id="asitems">${(a.items || []).map(itemRow).join('')}</tbody></table>
+    <button type="button" class="small" id="asaddi">+ שורה</button></form>
+    <div class="actions"><button class="primary" id="assave">שמור</button>${a.id ? '<button class="danger" id="asdel">מחק</button>' : ''}<button data-close>ביטול</button></div>`, {
+    wide: true, onOpen: (m, close) => {
+      const bindX = () => $$('#asitems .x', m).forEach(b => b.onclick = () => b.closest('tr').remove()); bindX();
+      $('#asaddi', m).onclick = () => { $('#asitems', m).insertAdjacentHTML('beforeend', itemRow({ type: 'expiry' })); bindX(); };
+      $('#assave', m).onclick = async () => {
+        const fm = $('#asf', m); if (!fm.reportValidity()) return;
+        const details = {}; $$('[name^=d_]', fm).forEach(x => { if (x.value) details[x.name.slice(2)] = x.value; });
+        const items = $$('#asitems tr', m).map(tr => ({ id: $('[name=i_id]', tr).value || null, type: $('[name=i_type]', tr).value, title: $('[name=i_title]', tr).value, amount: $('[name=i_amount]', tr).value, every_months: $('[name=i_every]', tr).value, next_date: $('[name=i_next]', tr).value, remind_days: $('[name=i_remind]', tr).value }));
+        const body = { kind: k, name: fm.name.value, details, contact_id: fm.contact_id.value || null, match_text: fm.match_text.value, notes: fm.notes.value, active: fm.active ? fm.active.checked : true, items };
+        try { if (a.id) await put(C(`/assets/${a.id}`), body); else await post(C('/assets'), body); toast('נשמר'); close(); render(); } catch (ex) { fail(ex); }
+      };
+      if ($('#asdel', m)) $('#asdel', m).onclick = async () => { if (!confirm('למחוק? (החשבונות עצמם לא נמחקים)')) return; await del(C(`/assets/${a.id}`)); close(); render(); };
     }
   });
 }

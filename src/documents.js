@@ -108,6 +108,8 @@ function createDocument(db, companyId, d) {
       ['sale_invoice_receipt', 'sale_receipt'].includes(kind) ? total : 0);
     const docId = Number(r.lastInsertRowid);
     if (d.project || d.invoice_id) db.prepare('UPDATE documents SET project = ?, invoice_link = ? WHERE id = ?').run(d.project ? String(d.project).trim() : null, kind === 'sale_receipt' && d.invoice_id ? 1 : 0, docId);
+    // חשבון ספק ← מתויק לבד לרכב / לנכס / לחשבון הקבוע שלו
+    if (KINDS[kind].side === 'purchase') { try { const A = require('./assets'); A.ensure(db); if (d.asset_id) A.linkDoc(db, companyId, docId, Number(d.asset_id)); else A.autoLink(db, companyId, docId); } catch { } }
     if (Array.isArray(d.lines)) {
       const ins = db.prepare('INSERT INTO document_lines(document_id, description, quantity, unit_price, total) VALUES (?,?,?,?,?)');
       for (const l of d.lines) {

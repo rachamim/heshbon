@@ -228,7 +228,9 @@ function createApp(db) {
     const ARRd = require('./src/arrangements'); ARRd.ensure(db);
     const in30 = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
     const arrangements = companies.flatMap(c => ARRd.upcoming(db, c.id, in30).map(p => ({ ...p, company: c.name, label: ARRd.label(p), overdue: p.due_date < today })));
-    return { today, companies, arrangements, deadlines: T.deadlines(db, { today, monthsBack: 12 }).filter(d => d.status === 'open' && (d.overdue || (d.days_left != null && d.days_left <= 21) || d.days_left == null)) };
+    const ASd = require('./src/assets'); ASd.ensure(db);
+    const fixedReminders = companies.flatMap(c => ASd.reminders(db, c.id).map(r => ({ ...r, company: c.name, company_id: c.id })));
+    return { today, companies, arrangements, fixedReminders, deadlines: T.deadlines(db, { today, monthsBack: 12 }).filter(d => d.status === 'open' && (d.overdue || (d.days_left != null && d.days_left <= 21) || d.days_left == null)) };
   }));
 
   // ---------- חשבונות ----------
@@ -488,6 +490,15 @@ function createApp(db) {
   });
   app.post('/api/c/:cid/documents/:id/send', sendDoc('documents'));
   app.post('/api/c/:cid/proposals/:id/send', sendDoc('proposals'));
+  // נכסים והתחייבויות קבועות
+  const AS = require('./src/assets'); AS.ensure(db);
+  app.get('/api/c/:cid/assets', h((req) => ({ list: AS.list(db, cid(req), req.query.kind || null), kinds: AS.KINDS, templates: AS.TEMPLATES, license: AS.LICENSE,
+    employees: db.prepare('SELECT id, name, car_value FROM employees WHERE company_id = ? AND (end_date IS NULL OR end_date >= date(\'now\')) ORDER BY name').all(cid(req)) })));
+  app.post('/api/c/:cid/assets', h((req) => AS.save(db, cid(req), req.body)));
+  app.put('/api/c/:cid/assets/:id', h((req) => AS.save(db, cid(req), req.body, Number(req.params.id))));
+  app.delete('/api/c/:cid/assets/:id', h((req) => AS.remove(db, cid(req), Number(req.params.id))));
+  app.post('/api/c/:cid/asset-items/:id/renew', h((req) => AS.renew(db, cid(req), Number(req.params.id), req.body.next_date)));
+  app.post('/api/c/:cid/documents/:id/asset', h((req) => AS.linkDoc(db, cid(req), Number(req.params.id), req.body.asset_id ? Number(req.body.asset_id) : null)));
   // הסדרים עם רשויות
   const ARR = require('./src/arrangements'); ARR.ensure(db);
   const ARRpath = (req) => { const a = db.prepare('SELECT * FROM tax_arrangements WHERE id = ? AND company_id = ?').get(Number(req.params.id), cid(req)); if (!a) throw L.httpErr(404, 'לא נמצא'); return a; };
