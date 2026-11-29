@@ -243,9 +243,10 @@ function search(db, text, limit = 10) {
 
 // מדידה קבועה של החיפוש (בלי מודל): האם המקור/הסעיף הנכון בתוצאות
 const sameTitle = (a, b) => norm(a).replace(/[יו]/g, '') === norm(b).replace(/[יו]/g, ''); // מסוימות = מסויימות
+let lastKwError = null;
 async function keywords(AI, question) {
   if (!AI || !AI.enabled()) return '';
-  try { return await AI.ask(`שאלת מס בעברית: "${question}"\nכתוב בשורה אחת 6–12 מונחים בעברית כפי שהם מופיעים בחקיקת המס בישראל (פקודת מס הכנסה, חוק מע"מ, תקנות), שיעזרו למצוא את הסעיפים הרלוונטיים. מילים בלבד, מופרדות ברווח, בלי הסברים.`, 120); } catch { return ''; }
+  try { lastKwError = null; return await AI.ask(`שאלת מס בעברית: "${question}"\nכתוב בשורה אחת 6–12 מונחים בעברית כפי שהם מופיעים בחקיקת המס בישראל (פקודת מס הכנסה, חוק מע"מ, תקנות), שיעזרו למצוא את הסעיפים הרלוונטיים. מילים בלבד, מופרדות ברווח, בלי הסברים.`, 120); } catch (e) { lastKwError = e.message; console.error('kb keywords:', e.message); return ''; }
 }
 // החיפוש כפי שהוא רץ בתשובה: השאלה עצמה + השאלה עם מונחי החוק מהמודל, ממוזגים
 function retrieve(db, question, kw, k) {
@@ -259,7 +260,7 @@ async function evalSearch(db, k = 8, AI = null) {
     const kw = AI ? await keywords(AI, e.q) : '';
     const res = AI ? retrieve(db, e.q, kw, k) : search(db, e.q, k);
     const pos = res.findIndex(r => sameTitle(r.title, e.doc) && (!e.sec.length || e.sec.includes(String(r.ref || '').replace('סעיף ', ''))));
-    rows.push({ q: e.q, expected: `${e.doc}${e.sec.length ? ' ס\' ' + e.sec.join('/') : ''}`, hit: pos >= 0, rank: pos >= 0 ? pos + 1 : null, top: res.slice(0, 3).map(r => `${r.title} · ${r.ref}`), kw: kw || undefined });
+    rows.push({ q: e.q, expected: `${e.doc}${e.sec.length ? ' ס\' ' + e.sec.join('/') : ''}`, hit: pos >= 0, rank: pos >= 0 ? pos + 1 : null, top: res.slice(0, 3).map(r => `${r.title} · ${r.ref}`), kw: kw || undefined, kw_error: AI && !kw ? (lastKwError || 'תשובה ריקה') : undefined });
   }
   return { k, mode: AI ? 'עם מונחי חוק מהמודל' : 'חיפוש בלבד', hits: rows.filter(r => r.hit).length, top3: rows.filter(r => r.rank && r.rank <= 3).length, total: rows.length, rows };
 }
