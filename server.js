@@ -89,6 +89,7 @@ function createApp(db) {
   const OA = require('./src/oauth'); OA.init(db);
   const OS = require('./src/offsite'); OS.ensure(db);
   const ITA = require('./src/ita'); ITA.ensure(db);
+  const KB = require('./src/kb'); KB.ensure(db);
   const reqBase = (req) => process.env.PUBLIC_URL || `${req.headers['x-forwarded-proto'] || req.protocol}://${req.headers['x-forwarded-host'] || req.get('host')}`;
   // חשבוניות ישראל: חזרה מההזדהות ברשות המסים
   app.get('/oauth/ita/callback', async (req, res) => {
@@ -823,6 +824,7 @@ function createApp(db) {
     setTimeout(tick, 15000); setInterval(tick, 10 * 60 * 1000);
     OS.schedule(db, FILES);
     setInterval(() => ITA.retryPending(db).catch(() => { }), 20 * 60e3);
+    KB.schedule(db);
     // משימות יומיות: חשבוניות חוזרות, תזכורות תשלום, חבילה לרו"ח — פעם ביום ב-08:00 לפי שעון ישראל
     let lastDay = null;
     // מרכז לקוחות: דופק, בקשות שלא הגיעו, תשובות ומתגים — אחרי ההפעלה וכל 3 שעות
@@ -1030,6 +1032,25 @@ function createApp(db) {
   app.get('/api/taxparams/:year', h((req) => taxparams.get(db, Number(req.params.year))));
   app.put('/api/taxparams/:year', h((req) => { adminOnly(req); taxparams.save(db, Number(req.params.year), req.body); return { ok: true }; }));
   app.get('/api/audit', h((req) => adminOnly(req) || db.prepare('SELECT a.*, c.name AS company FROM audit_log a LEFT JOIN companies c ON c.id = a.company_id ORDER BY a.id DESC LIMIT 300').all()));
+  // מאגר המס ו"שאל שאלת מס"
+  app.post('/api/kb/ask', h(async (req) => KB.ask(db, AI, req.body.question, { user: req.user.name })));
+  app.get('/api/kb/questions', h((req) => db.prepare(`SELECT id, user_name, question, answer, sources, ok, at FROM kb_questions ${req.user.role === 'admin' ? '' : 'WHERE user_name = ?'} ORDER BY id DESC LIMIT 30`).all(...(req.user.role === 'admin' ? [] : [req.user.name])).map(q => ({ ...q, sources: JSON.parse(q.sources || '[]') }))));
+  app.get('/api/kb/docs', h(() => KB.docs(db)));
+  app.get('/api/kb/search', h((req) => KB.search(db, String(req.query.q || ''), 10).map(r => ({ ...r, text: r.text.slice(0, 500) }))));
+  app.post('/api/kb/docs', h(async (req) => {
+    adminOnly(req); const url = String(req.body.url || '').trim();
+    if (!/^https:\/\/[^\s]+$/.test(url)) throw L.httpErr(400, 'צריך קישור מלא שמתחיל ב-https://');
+    const r = await KB.ingestUrl(db, { url, title: req.body.title || null, area: req.body.area || null, added_by: req.user.name }); if (r.error) throw L.httpErr(400, r.error); return r;
+  }));
+  app.post('/api/kb/docs/upload', upload.single('file'), h(async (req) => {
+    adminOnly(req); if (!req.file) throw L.httpErr(400, 'לא נבחר קובץ');
+    const r = await KB.ingestBuffer(db, { title: String(req.body.title || req.file.originalname || 'מסמך').trim(), area: req.body.area || null, url: req.body.url || null, buf: req.file.buffer, mime: req.file.mimetype, added_by: req.user.name });
+    if (r.error) throw L.httpErr(400, r.error); return r;
+  }));
+  app.delete('/api/kb/docs/:id', h((req) => { adminOnly(req); KB.removeDoc(db, Number(req.params.id)); return { ok: true }; }));
+  app.post('/api/kb/refresh', h((req) => { adminOnly(req); KB.refreshAll(db).catch(() => { }); return { started: true }; }));
+  app.get('/api/kb/eval', h((req) => { adminOnly(req); return KB.evalSearch(db, Number(req.query.k) || 8); }));
+
   // גיבוי מחוץ לשרת (Google Drive)
   app.get('/api/offsite', h((req) => { adminOnly(req); return { ...OS.status(db), available: !!OA.enabled().google }; }));
   app.post('/api/offsite/start', h((req) => { adminOnly(req); return { url: OA.startUrl('google', reqBase(req), { user_id: req.user.id, purpose: 'drive' }) }; }));

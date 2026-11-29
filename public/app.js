@@ -123,6 +123,7 @@ const ROUTES = {
   'related': ['בעלי מניות וחברות קשורות', pageRelated, '🤝'],
   'savings': ['חיסכון וחריגים', pageSavings, '💰'],
   'advisor': ['יועץ מס ומכתבי רשויות', pageAdvisor, '🧠'],
+  'ask': ['שאל שאלת מס', pageAsk, '🔎'],
   'journal': ['פקודות יומן', pageJournal, '📒'],
   'connections': ['חיבורים', pageConnections, '🔌'],
   'requests': ['בקשות ושינויים', pageRequests, '💬'],
@@ -220,7 +221,7 @@ const NAV = {
     { key: 'income', icon: '💰', title: 'הכנסות', items: ['sales', 'proposals', 'recurring', 'contacts'] },
     { key: 'spend', icon: '🛒', title: 'הוצאות ושכר', items: ['expenses', 'payables', 'assets', 'payroll'] },
     { key: 'money', icon: '🏦', title: 'כסף', items: ['bank', 'cashflow'] },
-    { key: 'tax', icon: '🏛', title: 'רשויות ומס', items: ['authorities', 'vat', 'arrangements', 'advisor'] },
+    { key: 'tax', icon: '🏛', title: 'רשויות ומס', items: ['authorities', 'vat', 'arrangements', 'ask', 'advisor'] },
     { key: 'reports', icon: '📊', title: 'דוחות', items: ['reports', 'archive', 'related', 'savings', 'journal', 'sheets'] },
   ],
   bottom: ['settings', 'connections', 'help', 'requests', 'clients'],
@@ -1095,6 +1096,55 @@ async function pageSavings(el) {
 }
 
 // ---------- יועץ מס ומכתבי רשויות ----------
+// ---------- שאל שאלת מס: תשובה רק ממקורות רשמיים במאגר ----------
+function kbAnswerHtml(text, sources) {
+  const byN = Object.fromEntries((sources || []).map(x => [x.n, x]));
+  return e(text).replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/\[(\d+)\]/g, (m, n) => byN[n] ? `<a class="cite" href="${e(byN[n].url || '#')}" target="_blank" rel="noopener" title="${e(byN[n].title + ' — ' + (byN[n].heading || ''))}">[${n}]</a>` : m)
+    .split(/\n{2,}/).map(p => `<p>${p.replace(/\n/g, '<br>')}</p>`).join('');
+}
+function kbSourcesHtml(sources) {
+  const used = (sources || []).filter(x => x.used);
+  return used.length ? `<h3 style="margin-top:14px">מקורות</h3><ol class="small">${used.map(x => `<li value="${x.n}"><a href="${e(x.url || '#')}" target="_blank" rel="noopener">${e(x.title)} — ${e(x.heading || '')}</a></li>`).join('')}</ol>` : '';
+}
+async function pageAsk(el) {
+  const admin = state.user?.role === 'admin';
+  el.innerHTML = `<h1>🔎 שאל שאלת מס</h1>
+    <p class="muted">שואלים במילים פשוטות. התשובה נבנית רק מתוך החקיקה והמסמכים הרשמיים שבמאגר, עם מקור לכל טענה. מידע כללי — לא ייעוץ מס.</p>
+    <div class="card"><form id="kbf" class="grid"><textarea name="q" rows="3" placeholder="למשל: תוך כמה זמן אפשר לקזז מע״מ על חשבונית ספק?" required></textarea><div class="row"><button class="primary">שאל</button></div></form><div id="kba"></div></div>
+    <div class="card"><h2>שאלות אחרונות</h2><div id="kbh" class="muted small">טוען…</div></div>
+    ${admin ? '<div class="card"><h2>📚 מאגר המקורות</h2><div id="kbd" class="muted small">טוען…</div></div>' : ''}`;
+  const hist = async () => {
+    const qs = await api('/api/kb/questions').catch(() => []);
+    $('#kbh').innerHTML = qs.length ? qs.map(q => `<details style="margin:6px 0"><summary><b>${e(q.question)}</b> <span class="muted">· ${e(q.user_name || '')} · ${e(String(q.at).slice(0, 16))}</span>${q.ok ? '' : ' <span class="pill warn">בלי מקור</span>'}</summary><div class="kb-ans">${kbAnswerHtml(q.answer, q.sources)}${kbSourcesHtml(q.sources)}</div></details>`).join('') : 'עוד לא נשאלו שאלות.';
+  };
+  $('#kbf').onsubmit = async (ev) => {
+    ev.preventDefault(); const q = ev.target.q.value.trim(); if (!q) return;
+    const b = ev.target.querySelector('button'); b.disabled = true; b.textContent = 'מחפש במקורות…';
+    $('#kba').innerHTML = '<p class="muted">מחפש בחקיקה ובמסמכים ובונה תשובה — עד חצי דקה.</p>';
+    try { const r = await post('/api/kb/ask', { question: q }); $('#kba').innerHTML = `<div class="kb-ans" style="margin-top:12px">${kbAnswerHtml(r.answer, r.sources)}${kbSourcesHtml(r.sources)}</div>`; hist(); }
+    catch (ex) { $('#kba').innerHTML = ''; fail(ex); }
+    b.disabled = false; b.textContent = 'שאל';
+  };
+  hist();
+  if (!admin) return;
+  const docsView = async () => {
+    const ds = await api('/api/kb/docs');
+    const laws = ds.filter(d => d.kind === 'law'), other = ds.filter(d => d.kind !== 'law');
+    const row = (d) => `<tr><td>${d.url ? `<a href="${e(d.url)}" target="_blank" rel="noopener">${e(d.title)}</a>` : e(d.title)}</td><td>${e(d.area || '')}</td><td>${d.status === 'ok' ? `<span class="ok">✓ ${d.chunks} קטעים</span>` : d.status === 'error' ? `<span class="neg" title="${e(d.error || '')}">שגיאה: ${e(d.error || '')}</span>` : '<span class="muted">ממתין…</span>'}</td><td class="small">${e(String(d.fetched_at || '').slice(0, 16))}</td><td>${d.kind !== 'law' ? `<button class="small" data-kbdel="${d.id}">הסר</button>` : ''}</td></tr>`;
+    $('#kbd').innerHTML = `<p class="small">חקיקה מ"ספר החוקים הפתוח" (ויקיטקסט) — מתעדכנת לבד פעם בשבוע. אפשר להוסיף חוזרים והוראות ביצוע של רשות המסים: קישור ל-PDF או לדף, או קובץ.</p>
+      <div class="table-wrap"><table><tr><th>מקור</th><th>תחום</th><th>מצב</th><th>עודכן</th><th></th></tr>${[...laws, ...other].map(row).join('') || '<tr><td colspan="5" class="muted">המאגר מתמלא ברקע — רעננו בעוד דקה.</td></tr>'}</table></div>
+      <form id="kbadd" class="row" style="margin-top:10px"><input name="url" dir="ltr" placeholder="https://www.gov.il/…/circular.pdf" style="flex:2" required><input name="title" placeholder="שם המסמך (למשל: חוזר מס הכנסה 5/2025)" style="flex:2"><button class="primary">הוסף קישור</button></form>
+      <form id="kbup" class="row" style="margin-top:8px"><input type="file" name="file" accept="application/pdf" required><input name="title" placeholder="שם המסמך" style="flex:2"><button>העלה PDF</button></form>
+      <div class="row" style="margin-top:10px"><button id="kbref">רענן את החקיקה עכשיו</button><button id="kbev">מדידת החיפוש</button></div><div id="kbevr"></div>`;
+    $('#kbadd').onsubmit = async (ev) => { ev.preventDefault(); const d = formData(ev.target); const b = ev.target.querySelector('button'); b.disabled = true; b.textContent = 'מוריד וקורא…'; try { const r = await post('/api/kb/docs', d); toast(`נוסף · ${r.chunks} קטעים`); } catch (ex) { fail(ex); } docsView(); };
+    $('#kbup').onsubmit = async (ev) => { ev.preventDefault(); const fd = new FormData(ev.target); const b = ev.target.querySelector('button'); b.disabled = true; b.textContent = 'קורא…'; try { const r = await api('/api/kb/docs/upload', { method: 'POST', body: fd }); toast(`נוסף · ${r.chunks} קטעים`); } catch (ex) { fail(ex); } docsView(); };
+    $('#kbref').onclick = async () => { try { await post('/api/kb/refresh', {}); toast('הרענון התחיל ברקע — כמה דקות'); } catch (ex) { fail(ex); } };
+    $('#kbev').onclick = async () => { try { const r = await api('/api/kb/eval'); $('#kbevr').innerHTML = `<p style="margin-top:10px"><b>${r.hits} מתוך ${r.total}</b> שאלות קבועות מצאו את הסעיף הנכון ב-${r.k} התוצאות הראשונות.</p><table class="small"><tr><th>שאלה</th><th>מצופה</th><th>מקום</th><th>3 ראשונות</th></tr>${r.rows.map(x => `<tr><td>${e(x.q)}</td><td>${e(x.expected)}</td><td class="${x.hit ? 'ok' : 'neg'}">${x.rank || '—'}</td><td>${e(x.top.join(' | '))}</td></tr>`).join('')}</table>`; } catch (ex) { fail(ex); } };
+    $$('[data-kbdel]', el).forEach(b => b.onclick = async () => { try { await del(`/api/kb/docs/${b.dataset.kbdel}`); docsView(); } catch (ex) { fail(ex); } });
+  };
+  docsView();
+}
+
 async function pageAdvisor(el) {
   el.innerHTML = `<h1>יועץ מס ומכתבי רשויות</h1>
     <div class="alert info small">ההצעות נבנות רק מהנתונים שבתוכנה ונועדו לתכנון מס חוקי. כל הצעה ותשובה — טיוטה, ולא נשלח שום דבר בלי אישור שלך. לפני ביצוע מהלך מס — רו"ח.</div>
