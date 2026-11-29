@@ -178,6 +178,9 @@ async function runRecurring(db, D, smtpSend, baseUrl, asOf = today()) {
       fillDueDate(db, id);
       db.prepare('UPDATE recurring_docs SET next_date = ?, last_doc_id = ?, last_error = NULL WHERE id = ?').run(nextRun(r.next_date, r.every_months, r.day_of_month), id, r.id);
       out.created++;
+      // חשבוניות ישראל: מבקשים מספר הקצאה לפני השליחה; חשבונית שחייבת ולא קיבלה — לא נשלחת לבד
+      const ITA = require('./ita'); const al = await ITA.request(db, id);
+      if (al.error) { db.prepare('UPDATE recurring_docs SET last_error = ? WHERE id = ?').run(`הופקה בלי מספר הקצאה (${al.error}) — לא נשלחה ללקוח`, r.id); out.errors.push(al.error); continue; }
       if (r.auto_send && c.email) {
         shareToken(db, 'documents', id);
         const d = db.prepare('SELECT * FROM documents WHERE id = ?').get(id);

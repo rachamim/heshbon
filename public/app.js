@@ -316,11 +316,19 @@ function newCompanyModal() {
 window.newCompanyModal = newCompanyModal;
 
 // ---------- לוח בקרה ----------
+// חשבוניות ישראל: הרשאה שעומדת לפוג, וחשבוניות שלא קיבלו מספר הקצאה
+function itaAlerts(d) {
+  const a = (d.ita || []).map(x => `<div class="alert ${x.expired ? 'bad' : 'warn'}">🧾 ${e(x.name)}: ההרשאה ברשות המסים ${x.expired ? 'פגה' : `פגה בעוד ${x.days_left} ימים`} — בלי חיבור לא יתקבלו מספרי הקצאה. <a data-go="${x.company_id}" data-r="settings">לחיבור מחדש ←</a></div>`);
+  const m = (d.allocMissing || []);
+  if (m.length) a.push(`<div class="alert bad">🧾 ${m.length === 1 ? 'חשבונית אחת לא קיבלה' : `${m.length} חשבוניות לא קיבלו`} מספר הקצאה מרשות המסים${m[0].alloc_error ? ` (${e(m[0].alloc_error)})` : ''}. בלי המספר הלקוח לא יוכל לקזז את המע"מ. <a href="#/sales">לחשבוניות ←</a></div>`);
+  return a.join('');
+}
+
 // גיבוי מחוץ לשרת: למנהל בלבד — אם לא מחובר או שלא הצליח יומיים
 function backupAlert(b) {
   if (!b || !state.features?.oauth?.google) return '';
-  if (!b.connected) return `<div class="alert warn">💾 הגיבוי נשמר רק על השרת עצמו. כדאי לחבר גיבוי יומי ל-Google Drive — לחיצה אחת. <a href="#/settings?t=system">לחיבור ←</a></div>`;
-  if (b.stale) return `<div class="alert bad">💾 הגיבוי ל-Google Drive לא הצליח ביומיים האחרונים${b.last_err ? ': ' + e(b.last_err) : ''}. <a href="#/settings?t=system">לבדיקה ←</a></div>`;
+  if (!b.connected) return `<div class="alert warn">💾 הגיבוי נשמר רק על השרת עצמו. כדאי לחבר גיבוי יומי לגוגל דרייב — לחיצה אחת. <a href="#/settings?t=system">לחיבור ←</a></div>`;
+  if (b.stale) return `<div class="alert bad">💾 הגיבוי לגוגל דרייב לא הצליח ביומיים האחרונים${b.last_err ? ': ' + e(b.last_err) : ''}. <a href="#/settings?t=system">לבדיקה ←</a></div>`;
   return '';
 }
 
@@ -339,7 +347,7 @@ async function pageDashboard(el) {
   const one = d.companies.length === 1; const coCol = (v) => one ? '' : `<td>${e(v)}</td>`; const coTh = one ? '' : '<th>חברה</th>';
   const ob = await onboardingCard();
   const noMail = state.user && !state.user.email ? `<div class="alert info row" id="mymail">🔑 כדי שתוכל לאפס סיסמה אם תשכח — רשום את המייל שלך: <input type="email" id="mymailv" dir="ltr" placeholder="name@gmail.com" style="max-width:260px"><button class="small primary" id="mymails">שמור</button></div>` : '';
-  el.innerHTML = `<div class="row between"><h1>לוח בקרה${one ? ' · ' + e(d.companies[0].name) : ''}</h1>${multi ? `<div class="seg"><a class="${!all ? 'active' : ''}" data-scope="0">החברה הנבחרת</a><a class="${all ? 'active' : ''}" data-scope="1">כל החברות</a></div>` : ''}</div>${noMail}${backupAlert(d.backup)}${ob}
+  el.innerHTML = `<div class="row between"><h1>לוח בקרה${one ? ' · ' + e(d.companies[0].name) : ''}</h1>${multi ? `<div class="seg"><a class="${!all ? 'active' : ''}" data-scope="0">החברה הנבחרת</a><a class="${all ? 'active' : ''}" data-scope="1">כל החברות</a></div>` : ''}</div>${noMail}${backupAlert(d.backup)}${itaAlerts(d)}${ob}
     <div class="grid ${one ? '' : 'c2'}">${d.companies.map(c => `<div class="card company-card">
       <div class="row between"><h2><a data-go="${c.id}" data-r="">${e(c.name)}</a></h2><span class="muted small">${e(c.vat_id || '')}</span></div>
       <div class="grid c3">
@@ -1167,7 +1175,19 @@ async function pageSettings(el) {
   el.innerHTML = `<h1>הגדרות · ${e(company().name)}</h1><div class="tabs">${tabs.map(([k, l]) => `<a class="${tab === k ? 'active' : ''}" href="#/settings?t=${k}">${l}</a>`).join('')}</div><div id="st"></div>`;
   const st = $('#st');
   if (tab === 'company') {
-    st.innerHTML = `<div class="card">${companyForm(company())}<div class="actions"><button class="primary" id="s">שמור</button></div></div>`;
+    const ita = await api(C('/ita')).catch(() => null);
+    const itaCard = !ita || company().entity_type === 'nonprofit' || company().entity_type === 'exempt' ? '' : `<div class="card"><h2>🧾 רשות המסים — מספרי הקצאה אוטומטיים</h2>
+      ${qp('ita') === 'ok' ? '<div class="alert ok">✔ החברה חוברה לרשות המסים. מעכשיו כל חשבונית שחייבת מקבלת מספר הקצאה לבד.</div>' : qp('ita') === 'err' ? `<div class="alert warn">החיבור לא הושלם: ${e(qp('msg') || '')}</div>` : ''}
+      ${!ita.enabled ? '<p class="muted">יופעל אחרי שהתוכנה תירשם בפורטל המפתחים של רשות המסים. עד אז — מבקשים מספר הקצאה מתוך החשבונית (כפתור "בקשת מספר הקצאה").</p>'
+      : ita.connected ? `<p>מחובר${ita.by ? ` (חיבר: ${e(ita.by)})` : ''}. חשבונית מס מעל 5,000 ₪ לפני מע"מ ללקוח עוסק מורשה מקבלת מספר הקצאה ברגע ההפקה.${ita.env !== 'production' ? ' <span class="pill warn">סביבת בדיקות</span>' : ''}</p>
+        ${ita.expired ? '<div class="alert bad">ההרשאה פגה — צריך לחבר שוב.</div>' : ita.days_left != null && ita.days_left <= 14 ? `<div class="alert warn">ההרשאה פגה בעוד ${ita.days_left} ימים — כדאי לחבר שוב.</div>` : ita.days_left != null ? `<p class="small muted">ההרשאה בתוקף עוד ${ita.days_left} ימים.</p>` : ''}
+        ${state.user?.role === 'admin' ? '<div class="row"><button id="itago">חבר שוב</button><button class="danger" id="itaoff">נתק</button></div>' : ''}`
+      : `<p>מתחברים פעם אחת עם הפרטים של האזור האישי ברשות המסים (מי שמורשה לפעול בשם החברה). מאז, כל חשבונית שחייבת מספר הקצאה מקבלת אותו לבד. את החיבור מחדשים כל כ-3 חודשים — התוכנה תזכיר.</p>
+        <p class="small muted">לפני החיבור, באתר רשות המסים: רישום לשירותים הדיגיטליים, ולחברה בע"מ או שותפות — גם "רישום פרטי תאגיד" באזור האישי.</p>
+        ${state.user?.role === 'admin' ? '<button class="primary" id="itago">התחבר לרשות המסים</button>' : '<p class="small">רק מנהל יכול לחבר.</p>'}`}</div>`;
+    st.innerHTML = `<div class="card">${companyForm(company())}<div class="actions"><button class="primary" id="s">שמור</button></div></div>${itaCard}`;
+    if ($('#itago')) $('#itago').onclick = async () => { try { const r = await post(C('/ita/start'), {}); location.href = r.url; } catch (ex) { fail(ex); } };
+    if ($('#itaoff')) $('#itaoff').onclick = async () => { if (!confirm('לנתק את החברה מרשות המסים? חשבוניות חדשות לא יקבלו מספר הקצאה אוטומטית.')) return; try { await del(C('/ita')); toast('נותק'); render(); } catch (ex) { fail(ex); } };
     $('#s').onclick = async () => { const f = $('#cf'); if (!f.reportValidity()) return; const d = formData(f); d.active = f.active.checked ? 1 : 0; try { await put(`/api/companies/${state.cid}`, d); await loadCompanies(); toast('נשמר'); render(); } catch (ex) { fail(ex); } };
   } else if (tab === 'accounts') {
     await loadAccounts();
@@ -1284,15 +1304,15 @@ async function pageSettings(el) {
   } else {
     const [log, off] = await Promise.all([api('/api/audit'), api('/api/offsite')]);
     const when = (iso) => iso ? new Date(iso).toLocaleString('he-IL', { timeZone: 'Asia/Jerusalem', dateStyle: 'short', timeStyle: 'short' }) : '';
-    const offCard = !off.available ? '' : `<div class="card"><h2>💾 גיבוי יומי ל-Google Drive</h2>
+    const offCard = !off.available ? '' : `<div class="card"><h2>💾 גיבוי יומי לגוגל דרייב</h2>
       ${qp('drive') === 'ok' ? '<div class="alert ok">✔ חובר. הגיבוי הראשון רץ עכשיו ברקע — רעננו בעוד דקה.</div>' : qp('drive') === 'err' ? `<div class="alert warn">החיבור לא הושלם: ${e(qp('msg') || '')}</div>` : ''}
       ${off.connected ? `<p>מחובר ל-<b dir="ltr">${e(off.email)}</b>. כל לילה נשלח לדרייב עותק של הספרים וכל קובץ חדש שהועלה. נשמרים 30 הימים האחרונים, בתיקייה "קולמוס חשבונות - גיבוי".</p>
         <p class="small">${off.last_ok ? `גיבוי אחרון: <b>${when(off.last_ok)}</b>${off.last_size ? ` · ${Math.max(1, Math.round(off.last_size / 1024))} KB` : ''} · קבצים בדרייב: ${off.files_sent}${off.files_left ? ` (עוד ${off.files_left} בדרך)` : ''}` : 'עוד לא בוצע גיבוי.'}</p>
         ${off.last_err ? `<div class="alert ${off.stale ? 'bad' : 'warn'} small">ניסיון אחרון נכשל (${when(off.last_err_at)}): ${e(off.last_err)}</div>` : ''}
         <div class="row"><button class="primary" id="offrun">גבה עכשיו</button><button id="offre">חבר חשבון אחר</button><button class="danger" id="offdel">נתק</button></div>`
-      : `<p>היום הגיבוי נשמר רק על השרת. אם השרת עצמו ייפגע — הגיבוי ילך איתו. מחברים פעם אחת את ה-Google Drive שלך, ומאז כל לילה נשלח לשם עותק של הספרים ושל כל הקבצים.</p>
+      : `<p>היום הגיבוי נשמר רק על השרת. אם השרת עצמו ייפגע — הגיבוי ילך איתו. מחברים פעם אחת את הגוגל דרייב שלך, ומאז כל לילה נשלח לשם עותק של הספרים ושל כל הקבצים.</p>
         <p class="small muted">התוכנה תקבל גישה רק לקבצים שהיא עצמה יוצרת בדרייב — לא לשאר הקבצים שלך.</p>
-        <button class="primary" id="offon">חבר Google Drive</button>`}</div>`;
+        <button class="primary" id="offon">חבר גוגל דרייב</button>`}</div>`;
     st.innerHTML = `<p class="small muted">גרסת התוכנה: ${e(state.features?.version || '')}</p>${offCard}<div class="grid c2"><div class="card"><h2>הורדת גיבוי למחשב</h2><p>כל הנתונים נמצאים בקובץ אחד. אפשר להוריד עותק בכל רגע.</p><a class="btn primary" href="/api/backup">⬇ הורד גיבוי עכשיו</a></div>
       <div class="card"><h2>החלפת סיסמה</h2><form id="pw" class="row"><input type="password" name="password" placeholder="סיסמה חדשה" minlength="${state.cloud ? 10 : 6}" required><button class="primary">החלף</button></form></div></div>
       <div class="card"><h2>יומן פעולות</h2><div class="table-wrap" style="max-height:400px"><table><tr><th>מתי</th><th>מי</th><th>חברה</th><th>פעולה</th><th>פרטים</th></tr>${log.map(l => `<tr><td class="small">${e(l.at)}</td><td>${e(l.user_name || '')}</td><td>${e(l.company || '')}</td><td>${e(AUDIT_LABEL[l.action] || l.action)}</td><td class="small">${e(auditText(l.details))}</td></tr>`).join('')}</table></div></div>`;
@@ -1305,7 +1325,7 @@ async function pageSettings(el) {
   }
 }
 
-const AUDIT_LABEL = { 'advance.close': 'סגירת מקדמה', 'advisor.send': 'שליחת מכתב לרשות', 'bank.import': 'ייבוא תנועות בנק', 'bkmv.import': 'ייבוא מבנה אחיד', 'company.create': 'פתיחת חברה', 'company.update': 'עדכון פרטי חברה', 'document.create': 'הפקת מסמך', 'document.delete': 'מחיקת מסמך', 'document.cancel': 'ביטול קבלה', 'opening.manual': 'יתרות פתיחה', 'document.import': 'ייבוא מסמך', 'employee.agreement': 'הסכם עובד', 'entry.delete': 'מחיקת פקודת יומן', 'filing.reopen': 'פתיחה מחדש של דיווח', 'filing.status': 'עדכון מצב דיווח', 'payroll.post': 'רישום שכר', 'payroll.unpost': 'ביטול רישום שכר', 'proposal.approved': 'לקוח אישר הצעה', 'related.opening': 'יתרת פתיחה לצד קשור', 'reminder.auto': 'תזכורת תשלום נשלחה', 'user.create': 'משתמש חדש', 'mail.oauth': 'חיבור תיבת מייל בלחיצה', 'backup.drive': 'חיבור גיבוי ל-Google Drive', 'backup.run': 'גיבוי ידני לדרייב', 'backup.off': 'ניתוק גיבוי לדרייב', 'user.forgot': 'בקשת איפוס סיסמה', 'user.recover': 'שחזור כניסת מנהל', 'user.reset': 'איפוס סיסמה', 'user.update': 'עדכון משתמש', 'vat.close': 'סגירת תקופת מע"מ' };
+const AUDIT_LABEL = { 'advance.close': 'סגירת מקדמה', 'advisor.send': 'שליחת מכתב לרשות', 'bank.import': 'ייבוא תנועות בנק', 'bkmv.import': 'ייבוא מבנה אחיד', 'company.create': 'פתיחת חברה', 'company.update': 'עדכון פרטי חברה', 'document.create': 'הפקת מסמך', 'document.delete': 'מחיקת מסמך', 'document.cancel': 'ביטול קבלה', 'opening.manual': 'יתרות פתיחה', 'document.import': 'ייבוא מסמך', 'employee.agreement': 'הסכם עובד', 'entry.delete': 'מחיקת פקודת יומן', 'filing.reopen': 'פתיחה מחדש של דיווח', 'filing.status': 'עדכון מצב דיווח', 'payroll.post': 'רישום שכר', 'payroll.unpost': 'ביטול רישום שכר', 'proposal.approved': 'לקוח אישר הצעה', 'related.opening': 'יתרת פתיחה לצד קשור', 'reminder.auto': 'תזכורת תשלום נשלחה', 'user.create': 'משתמש חדש', 'mail.oauth': 'חיבור תיבת מייל בלחיצה', 'backup.drive': 'חיבור גיבוי לגוגל דרייב', 'ita.connect': 'חיבור לרשות המסים', 'ita.disconnect': 'ניתוק מרשות המסים', 'ita.request': 'בקשת מספר הקצאה', 'backup.run': 'גיבוי ידני לדרייב', 'backup.off': 'ניתוק גיבוי לדרייב', 'user.forgot': 'בקשת איפוס סיסמה', 'user.recover': 'שחזור כניסת מנהל', 'user.reset': 'איפוס סיסמה', 'user.update': 'עדכון משתמש', 'vat.close': 'סגירת תקופת מע"מ' };
 const AUDIT_FIELD = { kind: (v) => KIND_LABEL[v] || v, number: (v) => v ? 'מס׳ ' + v : '', total: (v) => typeof v === 'number' ? (v / 100).toLocaleString('he-IL', { minimumFractionDigits: 2 }) + ' ₪' : '', name: (v) => v, username: (v) => 'משתמש ' + v, period: (v) => 'תקופה ' + v, gross: (v) => 'ברוטו ' + (v / 100).toLocaleString('he-IL') + ' ₪', count: (v) => v + ' שורות', status: (v) => v };
 function auditText(details) { if (!details) return ''; let o; try { o = typeof details === 'string' ? JSON.parse(details) : details; } catch { return String(details); } if (!o || typeof o !== 'object') return String(o);
   return Object.entries(o).filter(([k, v]) => v != null && k !== 'id' && AUDIT_FIELD[k]).map(([k, v]) => AUDIT_FIELD[k](v)).filter(Boolean).join(' · '); }
@@ -1901,10 +1921,17 @@ function allocationModal(d) {
       <li>את המספר שהתקבל (9 ספרות) הדבק כאן ולחץ "שמור". המספר יודפס על החשבונית וייכנס לדוח PCN874.</li>
     </ol>
     <table class="tbl">${f.map(([k, v], i) => `<tr><td>${k}</td><td><b dir="ltr">${e(v) || '—'}</b></td><td>${v ? `<button class="small" data-cp="${i}">העתק</button>` : ''}</td></tr>`).join('')}</table>
-    <div class="row" style="margin-top:12px"><a class="btn primary" href="${ITA_ALLOC_URL}" target="_blank" rel="noopener">פתח את שירות רשות המסים ↗</a></div>
+    ${d.alloc_error && !d.allocation_number ? `<div class="alert warn small">ניסיון אוטומטי אחרון: ${e(d.alloc_error)}</div>` : ''}
+    <div id="itaauto"></div>
+    <div class="row" style="margin-top:12px"><a class="btn ${d.allocation_number ? '' : 'primary'}" href="${ITA_ALLOC_URL}" target="_blank" rel="noopener">פתח את שירות רשות המסים ↗</a></div>
     <div class="form" style="margin-top:14px"><label class="f">מספר ההקצאה שהתקבל<input id="alnum" inputmode="numeric" dir="ltr" value="${e(d.allocation_number || '')}" placeholder="9 ספרות"></label></div>
     <div class="actions"><button class="primary" id="alsave">שמור</button><button data-close>סגור</button></div>`, {
     onOpen: (m, close) => {
+      api(C('/ita')).then(st => {
+        if (!st.connected || d.allocation_number || !d.kind.startsWith('sale_invoice')) return;
+        $('#itaauto', m).innerHTML = '<div class="alert info small row between">החברה מחוברת לרשות המסים — אפשר לבקש את המספר בלחיצה. <button class="primary small" id="itareq">בקש עכשיו</button></div>';
+        $('#itareq', m).onclick = async (ev) => { ev.target.disabled = true; ev.target.textContent = 'מבקש…'; try { const r = await post(C(`/documents/${d.id}/allocation/request`), {}); toast(`התקבל מספר הקצאה ${r.allocation}`); close(); viewDoc(d.id); } catch (ex) { fail(ex); ev.target.disabled = false; ev.target.textContent = 'בקש עכשיו'; } };
+      }).catch(() => { });
       $$('[data-cp]', m).forEach(b => b.onclick = async () => { try { await navigator.clipboard.writeText(f[Number(b.dataset.cp)][1]); b.textContent = '✓ הועתק'; } catch { prompt('העתק:', f[Number(b.dataset.cp)][1]); } });
       $('#alsave', m).onclick = async () => {
         const n = $('#alnum', m).value.replace(/\D/g, '');

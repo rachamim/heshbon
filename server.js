@@ -88,7 +88,13 @@ function createApp(db) {
   // חיבור מייל בלחיצה (OAuth): החזרה מ-Google / Microsoft
   const OA = require('./src/oauth'); OA.init(db);
   const OS = require('./src/offsite'); OS.ensure(db);
+  const ITA = require('./src/ita'); ITA.ensure(db);
   const reqBase = (req) => process.env.PUBLIC_URL || `${req.headers['x-forwarded-proto'] || req.protocol}://${req.headers['x-forwarded-host'] || req.get('host')}`;
+  // חשבוניות ישראל: חזרה מההזדהות ברשות המסים
+  app.get('/oauth/ita/callback', async (req, res) => {
+    try { const r = await ITA.callback(db, req.query); DB.audit(db, r.cid, 'ita.connect', {}); res.redirect(`/#/settings?t=company&ita=ok`); ITA.retryPending(db).catch(() => { }); }
+    catch (e) { res.redirect(`/#/settings?t=company&ita=err&msg=${encodeURIComponent(e.message)}`); }
+  });
   app.get('/oauth/:provider/callback', async (req, res) => {
     try {
       const r = await OA.callback(db, req.params.provider, req.query);
@@ -269,8 +275,10 @@ function createApp(db) {
     const arrangements = companies.flatMap(c => ARRd.upcoming(db, c.id, in30).map(p => ({ ...p, company: c.name, label: ARRd.label(p), overdue: p.due_date < today })));
     const ASd = require('./src/assets'); ASd.ensure(db);
     const fixedReminders = companies.flatMap(c => ASd.reminders(db, c.id).map(r => ({ ...r, company: c.name, company_id: c.id })));
+    const ita = companies.map(c => ({ company_id: c.id, name: c.name, ...ITA.status(db, c.id) })).filter(x => x.connected && (x.expired || x.days_left <= 14));
+    const allocMissing = db.prepare(`SELECT d.id, d.number, d.company_id, d.alloc_error FROM documents d WHERE d.kind IN ('sale_invoice','sale_invoice_receipt') AND d.alloc_status = 'error' AND d.allocation_number IS NULL AND d.status != 'cancelled'`).all().filter(d => canSee(req, d.company_id));
     const backup = req.user.role === 'admin' ? (({ connected, stale, last_err }) => ({ connected, stale, last_err }))(OS.status(db)) : null;
-    return { today, companies, arrangements, fixedReminders, backup, deadlines: T.deadlines(db, { today, monthsBack: 12 }).filter(d => !d.company_id || canSee(req, d.company_id)).filter(d => d.status === 'open' && (d.overdue || (d.days_left != null && d.days_left <= 21) || d.days_left == null)) };
+    return { today, companies, arrangements, fixedReminders, backup, ita, allocMissing, deadlines: T.deadlines(db, { today, monthsBack: 12 }).filter(d => !d.company_id || canSee(req, d.company_id)).filter(d => d.status === 'open' && (d.overdue || (d.days_left != null && d.days_left <= 21) || d.days_left == null)) };
   }));
 
   // ---------- חשבונות ----------
@@ -564,7 +572,7 @@ function createApp(db) {
   // הצעות מחיר ודרישות תשלום
   app.get('/api/c/:cid/proposals', h((req) => db.prepare(`SELECT id, kind, number, date, valid_until, contact_name, total, status, approved_at, approved_name, document_id, sent_at FROM proposals WHERE company_id = ? ORDER BY id DESC LIMIT 300`).all(cid(req))));
   app.post('/api/c/:cid/proposals', h((req) => S.saveProposal(db, cid(req), req.body)));
-  app.post('/api/c/:cid/proposals/:id/convert', h((req) => S.convertProposal(db, D, cid(req), Number(req.params.id), ['sale_invoice_receipt', 'sale_receipt'].includes(req.body.kind) ? req.body.kind : 'sale_invoice')));
+  app.post('/api/c/:cid/proposals/:id/convert', h(async (req) => { const r = S.convertProposal(db, D, cid(req), Number(req.params.id), ['sale_invoice_receipt', 'sale_receipt'].includes(req.body.kind) ? req.body.kind : 'sale_invoice'); const a = await ITA.request(db, r.document_id, { user: req.user.name }); if (a.error) r.warning = `לא התקבל מספר הקצאה: ${a.error}`; return r; }));
   app.post('/api/c/:cid/proposals/:id/cancel', h((req) => { db.prepare(`UPDATE proposals SET status = 'cancelled' WHERE id = ? AND company_id = ? AND status IN ('open','approved') AND document_id IS NULL`).run(req.params.id, cid(req)); return { ok: true }; }));
   // חשבונית חוזרת
   app.get('/api/c/:cid/recurring-invoices', h((req) => db.prepare(`SELECT r.*, c.name AS contact_name, c.email AS contact_email FROM recurring_docs r LEFT JOIN contacts c ON c.id = r.contact_id WHERE r.company_id = ? ORDER BY r.active DESC, r.next_date`).all(cid(req)).map(r => ({ ...r, lines: JSON.parse(r.lines || '[]') }))));
@@ -814,6 +822,7 @@ function createApp(db) {
     };
     setTimeout(tick, 15000); setInterval(tick, 10 * 60 * 1000);
     OS.schedule(db, FILES);
+    setInterval(() => ITA.retryPending(db).catch(() => { }), 20 * 60e3);
     // משימות יומיות: חשבוניות חוזרות, תזכורות תשלום, חבילה לרו"ח — פעם ביום ב-08:00 לפי שעון ישראל
     let lastDay = null;
     // מרכז לקוחות: דופק, בקשות שלא הגיעו, תשובות ומתגים — אחרי ההפעלה וכל 3 שעות
@@ -863,8 +872,24 @@ function createApp(db) {
     }
     const r = D.createDocument(db, c, body);
     try { S.fillDueDate(db, r.id); } catch { }
+    // חשבוניות ישראל: אם החברה מחוברת והחשבונית חייבת — מבקשים מספר הקצאה מיד
+    if (ITA.TYPE[body.kind] && !body.allocation_number) {
+      return ITA.request(db, r.id, { user: req.user.name }).then(a => {
+        if (a.allocation) { r.allocation_number = a.allocation; r.warnings = (r.warnings || []).filter(w => !/מספר הקצאה/.test(w)); }
+        else if (a.error) r.warnings = [...(r.warnings || []).filter(w => !/מספר הקצאה/.test(w)), `לא התקבל מספר הקצאה מרשות המסים: ${a.error}. ננסה שוב אוטומטית; אפשר גם מתוך החשבונית.`];
+        return r;
+      });
+    }
     return r;
   }));
+  app.post('/api/c/:cid/documents/:id/allocation/request', h(async (req) => {
+    const d = db.prepare('SELECT id FROM documents WHERE id = ? AND company_id = ?').get(req.params.id, cid(req)); if (!d) throw L.httpErr(404, 'לא נמצא');
+    const a = await ITA.request(db, d.id, { user: req.user.name, force: true });
+    if (a.error) throw L.httpErr(400, a.error); if (a.skipped) throw L.httpErr(400, 'החברה לא מחוברת לרשות המסים'); DB.audit(db, cid(req), 'ita.request', { document_id: d.id, allocation: a.allocation }); return a;
+  }));
+  app.get('/api/c/:cid/ita', h((req) => ITA.status(db, cid(req))));
+  app.post('/api/c/:cid/ita/start', h((req) => { adminOnly(req); return { url: ITA.startUrl(cid(req), reqBase(req), req.user) }; }));
+  app.delete('/api/c/:cid/ita', h((req) => { adminOnly(req); ITA.disconnect(db, cid(req)); DB.audit(db, cid(req), 'ita.disconnect', {}); return { ok: true }; }));
   app.put('/api/c/:cid/documents/:id/allocation', h((req) => {
     db.prepare('UPDATE documents SET allocation_number = ? WHERE id = ? AND company_id = ?').run(req.body.allocation_number || null, req.params.id, cid(req)); return { ok: true };
   }));
