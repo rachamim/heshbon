@@ -21,6 +21,18 @@ h3 { font-size: 15px; margin: 0 0 8px; color: var(--muted); font-weight: 600; }
 .side nav a:hover { background: #1f4463; text-decoration: none; }
 .side nav a.active { background: #2a5a80; color: #fff; border-inline-start: 4px solid #7cc0f0; }
 .side nav .sep { height: 1px; background: #2a4a66; margin: 10px 16px; }
+.side .ngroup .nghead { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 20px; background: none; border: 0; color: #dfe9f2; font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; text-align: start; border-radius: 0; }
+.side .ngroup .nghead:hover { background: #1f4463; }
+.side .ngroup .ncaret { margin-inline-start: auto; font-weight: 400; color: #9fb6cb; transition: transform .15s; display: inline-block; }
+.side .ngroup.open .ncaret { transform: rotate(-90deg); }
+.side .ngroup .ngitems { display: none; }
+.side .ngroup.open .ngitems { display: block; }
+.side .ngroup .ngitems a { padding: 8px 20px 8px 20px; padding-inline-start: 46px; font-size: 14px; color: #c9d8e6; }
+.side .ngroup .ngitems a span { display: none; }
+.side .ngroup .ngitems a.active { color: #fff; }
+.side .ndot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); display: inline-block; }
+.side .nbottom { display: flex; flex-wrap: wrap; gap: 2px; padding: 4px 12px; }
+.side .nbottom a { padding: 8px 10px !important; font-size: 18px !important; border-radius: 8px; border-inline-start: 0 !important; cursor: pointer; }
 .side .badge { margin-inline-start: auto; background: var(--bad); color: #fff; border-radius: 10px; font-size: 12px; padding: 1px 7px; }
 .main { padding: 24px 28px 60px; max-width: 1300px; }
 
@@ -145,6 +157,11 @@ details summary { cursor: pointer; color: var(--muted); }
   .side nav { display: flex; overflow-x: auto; white-space: nowrap; padding-bottom: 6px; }
   .side nav a { padding: 8px 12px; font-size: 14px; flex: 0 0 auto; }
   .side nav .sep { display: none; }
+  .side .ngroup { display: contents; }
+  .side .ngroup .nghead { display: none; }
+  .side .ngroup .ngitems { display: contents !important; }
+  .side .ngroup .ngitems a { padding: 8px 12px; font-size: 14px; }
+  .side .nbottom { display: contents; }
   .main { padding: 12px !important; }
   .modal { width: 96vw !important; max-width: 96vw !important; }
   .modal .mbody > div[style*="grid-template-columns:1fr 1fr"] { grid-template-columns: 1fr !important; }

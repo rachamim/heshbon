@@ -126,9 +126,7 @@ async function render() {
       <div class="logo"><img class="mark" src="/kolmus-mark.png" alt=""><span>קולמוס חשבונות<small>הנהלת חשבונות פנימית${state.features && state.features.version ? ' · גרסה ' + e(state.features.version) : ''}</small></span></div>
       <select id="company-select">${state.companies.map(c => `<option value="${c.id}" ${c.id === state.cid ? 'selected' : ''}>${e(c.name)}${c.active ? '' : ' (לא פעילה)'}</option>`).join('')}
         ${state.user?.role === 'admin' ? '<option value="new">+ חברה חדשה…</option>' : ''}</select>
-      <nav>${Object.entries(ROUTES).filter(([k]) => !(isNP() && k === 'vat') && !(k === 'clients' && !(state.features?.hub === 'hub' && state.user?.role === 'admin'))).map(([k, [t0, , ic]]) => { const t = (isNP() && NP_LABELS[k]) || t0; return (k === 'reports' ? '<div class="sep"></div>' : '') +
-        `<a href="#/${k}" class="${k === route ? 'active' : ''}"><span>${ic}</span>${t}${k === 'todo' && overdue ? `<span class="badge">${overdue}</span>` : ''}${k === 'inbox' && state._inbox ? `<span class="badge">${state._inbox}</span>` : ''}</a>`; }).join('')}
-        <div class="sep"></div><a id="logout">↩ יציאה${state.user ? ` <span class="muted small">(${e(state.user.name)})</span>` : ''}</a></nav>
+      ${navHtml(route)}
     </aside>
     <main class="main"><div class="helpbar no-print"><input id="helpq" type="search" autocomplete="off" placeholder="🔎 מה רוצים לעשות? למשל: לחבר מייל, להעלות תנועות בנק, עובד חדש"><div id="helpres" class="helpres" hidden></div></div><div id="upd"></div><div id="page"><div class="muted">טוען…</div></div></main></div>`;
   showUpdateBanner(); showWhatsNew();
@@ -137,6 +135,7 @@ async function render() {
     state.cid = Number(ev.target.value); localStorage.setItem('cid', state.cid); await loadAccounts(); render();
   };
   $('#logout').onclick = async () => { await post('/api/logout'); state.authed = false; render(); };
+  bindNav();
   bindHelpSearch();
   document.title = `${title} · קולמוס חשבונות`;
   if (!state.cid && route !== '') { $('#page').innerHTML = `<div class="card empty">אין עדיין חברות. <a onclick="newCompanyModal()">הוסף חברה ראשונה</a></div>`; return; }
@@ -185,6 +184,43 @@ async function renderRecover(app, key) {
     <button class="primary big">קבע סיסמה והיכנס</button></form>` : '<p>קישור השחזור לא תקף.</p>'}</div></div>`;
   if ($('#rc')) $('#rc').onsubmit = async (ev) => { ev.preventDefault(); const d = formData(ev.target); if (d.password !== d.password2) return toast('הסיסמאות לא זהות', true);
     try { await post('/api/recover', { key, username: d.username, password: d.password }); history.replaceState(null, '', '/'); toast('הסיסמה עודכנה'); await boot(); } catch (ex) { fail(ex); } };
+}
+
+// ---------- תפריט צד: 3 קבועים, קבוצות מקופלות, שורת אייקונים ----------
+const NAV = {
+  top: ['', 'todo', 'inbox'],
+  groups: [
+    { key: 'income', icon: '💰', title: 'הכנסות', items: ['sales', 'proposals', 'recurring', 'contacts'] },
+    { key: 'spend', icon: '🛒', title: 'הוצאות ושכר', items: ['expenses', 'payables', 'assets', 'payroll'] },
+    { key: 'money', icon: '🏦', title: 'כסף', items: ['bank', 'cashflow'] },
+    { key: 'tax', icon: '🏛', title: 'רשויות ומס', items: ['authorities', 'vat', 'arrangements', 'advisor'] },
+    { key: 'reports', icon: '📊', title: 'דוחות', items: ['reports', 'archive', 'related', 'savings', 'journal', 'sheets'] },
+  ],
+  bottom: ['settings', 'connections', 'help', 'requests', 'clients'],
+};
+const navOpen = () => { try { return JSON.parse(localStorage.getItem('navOpen') || '[]'); } catch { return []; } };
+function navHtml(route) {
+  const hidden = (k) => (isNP() && k === 'vat') || (k === 'clients' && !(state.features?.hub === 'hub' && state.user?.role === 'admin')) || !ROUTES[k];
+  const label = (k) => (isNP() && NP_LABELS[k]) || ROUTES[k][0];
+  const badge = (k) => k === 'todo' && state._overdue ? `<span class="badge">${state._overdue}</span>` : k === 'inbox' && state._inbox ? `<span class="badge">${state._inbox}</span>` : '';
+  const link = (k) => `<a href="#/${k}" class="${k === route ? 'active' : ''}"><span>${ROUTES[k][2]}</span>${label(k)}${badge(k)}</a>`;
+  const open = navOpen(); const dots = state._navDots || {};
+  return `<nav>${NAV.top.filter(k => !hidden(k)).map(link).join('')}<div class="sep"></div>
+    ${NAV.groups.map(g => { const items = g.items.filter(k => !hidden(k)); if (!items.length) return '';
+      const isOpen = items.includes(route) || open.includes(g.key);
+      return `<div class="ngroup ${isOpen ? 'open' : ''}" data-g="${g.key}"><button type="button" class="nghead"><span>${g.icon}</span>${g.title}${!isOpen && dots[g.key] ? '<i class="ndot" title="יש משהו דחוף"></i>' : ''}<b class="ncaret">‹</b></button>
+        <div class="ngitems">${items.map(link).join('')}</div></div>`; }).join('')}
+    <div class="sep"></div>
+    <div class="nbottom">${NAV.bottom.filter(k => !hidden(k)).map(k => `<a href="#/${k}" class="${k === route ? 'active' : ''}" title="${e(label(k))}">${ROUTES[k][2]}</a>`).join('')}
+      <a id="logout" title="יציאה${state.user ? ' — ' + e(state.user.name) : ''}">↩</a></div></nav>`;
+}
+function bindNav() {
+  $$('.ngroup .nghead').forEach(b => b.onclick = () => {
+    const g = b.parentElement; g.classList.toggle('open');
+    const o = new Set(navOpen()); g.classList.contains('open') ? o.add(g.dataset.g) : o.delete(g.dataset.g);
+    try { localStorage.setItem('navOpen', JSON.stringify([...o])); } catch { }
+    const dot = b.querySelector('.ndot'); if (dot && g.classList.contains('open')) dot.remove();
+  });
 }
 
 async function boot() {
@@ -280,6 +316,8 @@ async function pageDashboard(el) {
       ${c.entity_type !== 'nonprofit' && !c.advance_rate && c.profit > 0 ? `<div class="alert bad" style="margin:10px 0 0">החברה ברווח אבל שיעור המקדמות הוא 0%. מצטבר חוב מס. <a data-go="${c.id}" data-r="settings">עדכן שיעור</a></div>` : ''}
     </div>`).join('')}</div>`;
   bindOnboardingCard(el);
+  state._navDots = { tax: (d.arrangements || []).some(p => p.overdue) || d.deadlines.some(x => x.overdue), spend: (d.fixedReminders || []).some(r => r.overdue || r.alert) };
+  for (const [g, on] of Object.entries(state._navDots)) { const h = document.querySelector(`.ngroup[data-g="${g}"]:not(.open) .nghead`); if (on && h && !h.querySelector('.ndot')) h.querySelector('.ncaret').insertAdjacentHTML('beforebegin', '<i class="ndot" title="יש משהו דחוף"></i>'); }
   $$('[data-renew]', el).forEach(b => b.onclick = async () => { const nd = prompt('חודש! מה התאריך הבא? (ריק = עוד שנה)', ''); if (nd === null) return; try { const r = await post(`/api/c/${b.dataset.rc}/asset-items/${b.dataset.renew}/renew`, { next_date: nd || undefined }); toast('המועד הבא: ' + fmtDate(r.next_date)); render(); } catch (ex) { fail(ex); } });
   $$('[data-go-co]', el).forEach(a => a.onclick = () => { state.cid = Number(a.dataset.goCo); localStorage.setItem('cid', state.cid); });
   $$('[data-arrpaid]', el).forEach(b => b.onclick = async () => { try { await post(`/api/c/${b.dataset.arrc}/arrangement-payments/${b.dataset.arrpaid}/paid`, {}); toast('סומן כשולם'); render(); } catch (ex) { fail(ex); } });
