@@ -30,7 +30,7 @@ function ensure(db) {
 const iso = (d) => d.toISOString().slice(0, 10);
 const addMonths = (s, k) => { const [y, m, d] = s.split('-').map(Number); const t = new Date(Date.UTC(y, m - 1 + k, 1)); const last = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate(); return `${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, '0')}-${String(Math.min(d, last)).padStart(2, '0')}`; };
 const addDays = (s, n) => iso(new Date(Date.parse(s + 'T00:00:00Z') + n * 864e5));
-const today = () => new Date(Date.now() + 2 * 3600e3).toISOString().slice(0, 10);
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date()); // תאריך לפי שעון ישראל
 
 function save(db, cid, b, id) {
   if (!KINDS[b.kind]) throw Object.assign(new Error('סוג לא מוכר'), { status: 400 });

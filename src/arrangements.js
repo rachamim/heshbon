@@ -80,7 +80,7 @@ function list(db, cid) {
 function setPaid(db, cid, pid, paid) {
   const p = db.prepare(`SELECT p.* FROM arrangement_payments p JOIN tax_arrangements a ON a.id = p.arrangement_id WHERE p.id = ? AND a.company_id = ?`).get(pid, cid);
   if (!p) throw Object.assign(new Error('לא נמצא'), { status: 404 });
-  db.prepare('UPDATE arrangement_payments SET paid_date = ? WHERE id = ?').run(paid ? (typeof paid === 'string' ? paid : new Date().toISOString().slice(0, 10)) : null, pid);
+  db.prepare('UPDATE arrangement_payments SET paid_date = ? WHERE id = ?').run(paid ? (typeof paid === 'string' ? paid : new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date())) : null, pid);
   const left = db.prepare('SELECT COUNT(*) n FROM arrangement_payments WHERE arrangement_id = ? AND paid_date IS NULL').get(p.arrangement_id).n;
   db.prepare(`UPDATE tax_arrangements SET status = ? WHERE id = ? AND status != 'cancelled'`).run(left ? 'active' : 'done', p.arrangement_id);
   return { ok: true };

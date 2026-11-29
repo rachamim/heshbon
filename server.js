@@ -70,7 +70,7 @@ function createApp(db) {
   app.get('/d/:token', (req, res) => { const S2 = require('./src/sales'); const html = /^[a-f0-9]{32}$/.test(req.params.token) ? S2.shareHtml(db, req.params.token) : null; if (!html) return res.status(404).send('המסמך לא נמצא'); res.type('html').send(html); });
   app.post('/d/:token/approve', express.urlencoded({ extended: false }), (req, res) => {
     const p = db.prepare(`SELECT id, company_id, valid_until FROM proposals WHERE share_token = ? AND kind = 'quote' AND status = 'open'`).get(req.params.token);
-    const nm = String(req.body.name || '').trim(); const expired = p && p.valid_until && p.valid_until < new Date().toISOString().slice(0, 10);
+    const nm = String(req.body.name || '').trim(); const expired = p && p.valid_until && p.valid_until < new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date());
     if (p && nm.length >= 2 && !expired) { db.prepare(`UPDATE proposals SET status = 'approved', approved_at = datetime('now'), approved_name = ? WHERE id = ?`).run(String(req.body.name || '').slice(0, 80), p.id); DB.audit(db, p.company_id, 'proposal.approved', { id: p.id, name: req.body.name }); }
     res.redirect(`/d/${req.params.token}`);
   });
@@ -170,21 +170,31 @@ function createApp(db) {
 
   // עוטף לטיפול בשגיאות
   const h = (fn) => (req, res) => {
-    const fail = (e) => { res.status(e.status || 500).json({ error: e.message, preview: e.preview }); if (!e.status) console.error(e); };
+    const fail = (e) => {
+      // שגיאות מסד נתונים — בעברית ובלי פרטים טכניים
+      if (!e.status && /UNIQUE constraint failed/.test(e.message)) { e.status = 400; e.message = 'כבר קיימת רשומה עם אותם פרטים (למשל אותו קוד או מספר).'; }
+      else if (!e.status && /NOT NULL constraint failed|CHECK constraint failed|datatype mismatch/.test(e.message)) { e.status = 400; e.message = 'חסר שדה חובה או שיש ערך לא תקין.'; }
+      else if (!e.status && /too large to be represented/.test(e.message)) { e.status = 400; e.message = 'סכום גדול מדי.'; }
+      res.status(e.status || 500).json({ error: e.status ? e.message : 'משהו השתבש בשרת. נסו שוב, ואם זה חוזר — כתבו ב"בקשות ושינויים".', preview: e.preview }); if (!e.status) console.error(e); };
     try {
       const r = fn(req, res);
       if (r && typeof r.then === 'function') r.then(v => { if (v !== undefined) res.json(v); }, fail);
       else if (r !== undefined) res.json(r);
     } catch (e) { fail(e); }
   };
+  // לאילו חברות המשתמש נכנס: מנהל — לכולן; משתמש עם רשימה — רק לשלו
+  const allowed = (req) => { const u = req.user; if (!u || u.role === 'admin' || !u.company_ids) return null; try { const a = JSON.parse(u.company_ids); return Array.isArray(a) && a.length ? a.map(Number) : null; } catch { return null; } };
+  const canSee = (req, id) => { const a = allowed(req); return !a || a.includes(Number(id)); };
   const cid = (req) => {
     const id = Number(req.params.cid);
     if (!db.prepare('SELECT 1 FROM companies WHERE id = ?').get(id)) throw L.httpErr(404, 'חברה לא נמצאה');
+    if (!canSee(req, id)) throw L.httpErr(403, 'אין לך הרשאה לחברה הזו');
     return id;
   };
 
   // ---------- משתמשים ----------
-  app.get('/api/users', h((req) => { adminOnly(req); return db.prepare('SELECT id, name, username, email, role, active, last_login, created_at FROM users ORDER BY id').all(); }));
+  app.get('/api/users', h((req) => { adminOnly(req); return db.prepare('SELECT id, name, username, email, role, active, last_login, created_at, company_ids FROM users ORDER BY id').all().map(u => ({ ...u, company_ids: u.company_ids ? JSON.parse(u.company_ids) : null })); }));
+  const cidList = (v) => Array.isArray(v) && v.length ? JSON.stringify(v.map(Number).filter(n => db.prepare('SELECT 1 FROM companies WHERE id = ?').get(n))) : null;
   // כל משתמש יכול לעדכן את המייל שלו (לאיפוס סיסמה)
   app.put('/api/me/email', h((req) => { const em = String(req.body.email || '').trim(); if (em && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) throw L.httpErr(400, 'מייל לא תקין'); db.prepare('UPDATE users SET email = ? WHERE id = ?').run(em || null, req.user.id); return { ok: true }; }));
   app.post('/api/users', h((req) => {
@@ -192,7 +202,7 @@ function createApp(db) {
     if (!b.name || !b.username) throw L.httpErr(400, 'חסר שם או שם משתמש');
     if (pw.length < minLen) throw L.httpErr(400, `סיסמה של ${minLen} תווים לפחות`);
     const salt = crypto.randomBytes(16).toString('hex');
-    try { db.prepare(`INSERT INTO users(name, username, pw_salt, pw_hash, role, must_change, email) VALUES (?,?,?,?,?,1,?)`).run(b.name, String(b.username).trim().toLowerCase(), salt, hash(pw, salt), b.role === 'admin' ? 'admin' : 'user', String(b.email || '').trim() || null); }
+    try { db.prepare(`INSERT INTO users(name, username, pw_salt, pw_hash, role, must_change, email, company_ids) VALUES (?,?,?,?,?,1,?,?)`).run(b.name, String(b.username).trim().toLowerCase(), salt, hash(pw, salt), b.role === 'admin' ? 'admin' : 'user', String(b.email || '').trim() || null, cidList(b.company_ids)); }
     catch (e) { throw L.httpErr(400, 'שם המשתמש כבר קיים'); }
     DB.audit(db, null, 'user.create', { username: b.username }); return { ok: true };
   }));
@@ -201,7 +211,7 @@ function createApp(db) {
     const b = req.body;
     if (u.id === req.user.id && (b.active === false || b.role === 'user')) throw L.httpErr(400, 'אי אפשר להוריד הרשאות לעצמך');
     if (b.password) { const salt = crypto.randomBytes(16).toString('hex'); if (String(b.password).length < minLen) throw L.httpErr(400, `סיסמה של ${minLen} תווים לפחות`); db.prepare('UPDATE users SET pw_salt = ?, pw_hash = ?, must_change = 1 WHERE id = ?').run(salt, hash(String(b.password), salt), u.id); db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id); }
-    db.prepare('UPDATE users SET name = ?, role = ?, active = ?, email = ? WHERE id = ?').run(b.name || u.name, b.role || u.role, b.active === undefined ? u.active : (b.active ? 1 : 0), b.email === undefined ? u.email : (String(b.email).trim() || null), u.id);
+    db.prepare('UPDATE users SET name = ?, role = ?, active = ?, email = ?, company_ids = ? WHERE id = ?').run(b.name || u.name, b.role || u.role, b.active === undefined ? u.active : (b.active ? 1 : 0), b.email === undefined ? u.email : (String(b.email).trim() || null), b.company_ids === undefined ? u.company_ids : cidList(b.company_ids), u.id);
     if (b.active === false) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
     DB.audit(db, null, 'user.update', { username: u.username }); return { ok: true };
   }));
@@ -209,14 +219,14 @@ function createApp(db) {
 
 
   // ---------- חברות ולוח בקרה ----------
-  app.get('/api/companies', h(() => db.prepare('SELECT * FROM companies ORDER BY active DESC, name').all()));
+  app.get('/api/companies', h((req) => db.prepare('SELECT * FROM companies ORDER BY active DESC, name').all().filter(c => canSee(req, c.id))));
   app.post('/api/companies', h((req) => (adminOnly(req), { id: L.createCompany(db, req.body) })));
   app.put('/api/companies/:cid', h((req) => { adminOnly(req); L.updateCompany(db, cid(req), req.body); return { ok: true }; }));
 
   app.get('/api/dashboard', h((req) => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date());
     const yearStart = today.slice(0, 4) + '-01-01';
-    const companies = db.prepare('SELECT * FROM companies WHERE active = 1 ORDER BY name').all().map(c => {
+    const companies = db.prepare('SELECT * FROM companies WHERE active = 1 ORDER BY name').all().filter(c => canSee(req, c.id)).map(c => {
       const pl = L.profitAndLoss(db, c.id, yearStart, today);
       const banks = db.prepare('SELECT * FROM bank_accounts WHERE company_id = ? AND active = 1').all(c.id)
         .map(b => ({ id: b.id, name: b.name, kind: b.kind, balance: L.balanceOf(db, b.account_id) }));
@@ -226,14 +236,14 @@ function createApp(db) {
       const payable = db.prepare(`SELECT COALESCE(SUM(total - paid_amount),0) AS s FROM documents WHERE company_id = ? AND kind = 'purchase_invoice' AND status = 'open'`).get(c.id).s;
       const employees = db.prepare('SELECT COUNT(*) AS n FROM employees WHERE company_id = ? AND active = 1').get(c.id).n;
       return { id: c.id, name: c.name, vat_id: c.vat_id, income: pl.income, profit: pl.profit, banks, pendingBank: pending,
-        vatEstimate: vatNow.payable, vatPeriod: vatNow.period.label, receivable, payable, employees, advance_rate: c.advance_rate, entity_type: c.entity_type, car: [Number(today.slice(0, 4)), Number(today.slice(0, 4)) - 1].map(y => RP.carCheck(db, c.id, y)).find(x => x.atRisk) || null };
+        vatEstimate: vatNow.payable, vatPeriod: vatNow.period.label, receivable, payable, employees, advance_rate: c.advance_rate, entity_type: c.entity_type, exempt: c.entity_type === 'exempt' ? NP.exemptTurnover(db, c.id, Number(today.slice(0, 4))) : null, car: [Number(today.slice(0, 4)), Number(today.slice(0, 4)) - 1].map(y => RP.carCheck(db, c.id, y)).find(x => x.atRisk) || null };
     });
     const ARRd = require('./src/arrangements'); ARRd.ensure(db);
     const in30 = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
     const arrangements = companies.flatMap(c => ARRd.upcoming(db, c.id, in30).map(p => ({ ...p, company: c.name, label: ARRd.label(p), overdue: p.due_date < today })));
     const ASd = require('./src/assets'); ASd.ensure(db);
     const fixedReminders = companies.flatMap(c => ASd.reminders(db, c.id).map(r => ({ ...r, company: c.name, company_id: c.id })));
-    return { today, companies, arrangements, fixedReminders, deadlines: T.deadlines(db, { today, monthsBack: 12 }).filter(d => d.status === 'open' && (d.overdue || (d.days_left != null && d.days_left <= 21) || d.days_left == null)) };
+    return { today, companies, arrangements, fixedReminders, deadlines: T.deadlines(db, { today, monthsBack: 12 }).filter(d => !d.company_id || canSee(req, d.company_id)).filter(d => d.status === 'open' && (d.overdue || (d.days_left != null && d.days_left <= 21) || d.days_left == null)) };
   }));
 
   // ---------- חשבונות ----------
@@ -242,7 +252,7 @@ function createApp(db) {
   app.put('/api/c/:cid/accounts/:id', h((req) => {
     const c = cid(req); const a = db.prepare('SELECT * FROM accounts WHERE id = ? AND company_id = ?').get(req.params.id, c);
     if (!a) throw L.httpErr(404, 'חשבון לא נמצא');
-    const m = { ...a, ...req.body };
+    const m = { ...a, ...req.body }; if (!L.TYPE_LABELS[m.type]) throw L.httpErr(400, 'סוג חשבון לא מוכר');
     if (m.role && m.role !== a.role) db.prepare('UPDATE accounts SET role = NULL WHERE company_id = ? AND role = ? AND id != ? AND role NOT IN (\'bank\',\'credit_card\')').run(c, m.role, a.id);
     db.prepare('UPDATE accounts SET code = ?, name = ?, type = ?, role = ?, group_name = ?, taxable = ?, active = ? WHERE id = ?')
       .run(String(m.code), m.name, m.type, m.role || null, m.group_name || null, m.taxable ? 1 : 0, m.active ? 1 : 0, a.id);
@@ -266,7 +276,8 @@ function createApp(db) {
 
   // ---------- דוחות ----------
   app.get('/api/c/:cid/reports/trial', h((req) => L.trialBalance(db, cid(req), req.query).filter(r => r.debit || r.credit)));
-  app.get('/api/c/:cid/reports/balance', h((req) => { const d = req.query.date || new Date().toISOString().slice(0, 10); const prev = `${Number(d.slice(0, 4)) - 1}-12-31`;
+  app.get('/api/c/:cid/reports/wht', h((req) => T.whtYear(db, cid(req), Number(req.query.year) || new Date().getFullYear())));
+  app.get('/api/c/:cid/reports/balance', h((req) => { const d = req.query.date || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date()); const prev = `${Number(d.slice(0, 4)) - 1}-12-31`;
     return { now: L.balanceSheet(db, cid(req), d), prev: L.balanceSheet(db, cid(req), prev) }; }));
   app.get('/api/c/:cid/reports/pl', h((req) => L.profitAndLoss(db, cid(req), req.query.from, req.query.to)));
   app.get('/api/c/:cid/reports/ledger/:accountId', h((req) => {
@@ -302,12 +313,13 @@ function createApp(db) {
 
   // ---------- אנשי קשר ----------
   app.get('/api/c/:cid/contacts', h((req) => db.prepare('SELECT * FROM contacts WHERE company_id = ? ORDER BY name').all(cid(req))));
+  const whtRate = (v) => { if (v === '' || v == null) return null; const n = Number(v); if (!Number.isFinite(n) || n < 0 || n > 50) throw L.httpErr(400, 'שיעור ניכוי במקור: בין 0 ל־50%'); return n; };
   app.post('/api/c/:cid/contacts', h((req) => {
     const b = req.body; if (!b.name) throw L.httpErr(400, 'חסר שם');
     const ex = b.tax_id ? db.prepare('SELECT id FROM contacts WHERE company_id = ? AND tax_id = ?').get(cid(req), b.tax_id) : null;
     if (ex) throw L.httpErr(400, 'כבר קיים כרטיס עם הח.פ הזה');
-    const r = db.prepare('INSERT INTO contacts(company_id, kind, name, tax_id, email, phone, address, default_account_id, payment_terms, contact_person, notes, source, bank_code, bank_branch, bank_account) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(cid(req), b.kind || 'customer', b.name, b.tax_id || null, b.email || null, b.phone || null, b.address || null, b.default_account_id || null, b.payment_terms || null, b.contact_person || null, b.notes || null, b.source || null, b.bank_code || null, b.bank_branch || null, b.bank_account || null);
+    const r = db.prepare('INSERT INTO contacts(company_id, kind, name, tax_id, email, phone, address, default_account_id, payment_terms, contact_person, notes, source, bank_code, bank_branch, bank_account, wht_rate, wht_valid_until) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(cid(req), b.kind || 'customer', b.name, b.tax_id || null, b.email || null, b.phone || null, b.address || null, b.default_account_id || null, b.payment_terms || null, b.contact_person || null, b.notes || null, b.source || null, b.bank_code || null, b.bank_branch || null, b.bank_account || null, whtRate(b.wht_rate), b.wht_valid_until || null);
     return { id: Number(r.lastInsertRowid) };
   }));
   // ---------- תיקיית מסמכים לכל לקוח/ספק (הסכמים, הצעות מחיר, תנאים) ----------
@@ -348,8 +360,8 @@ function createApp(db) {
     const b = { ...cur, ...req.body }; if (!String(b.name || '').trim()) throw L.httpErr(400, 'חובה שם');
     if (b.tax_id && db.prepare('SELECT id FROM contacts WHERE company_id = ? AND tax_id = ? AND id <> ?').get(cid(req), b.tax_id, cur.id)) throw L.httpErr(400, 'כבר יש כרטיס עם המספר הזה');
     if (b.default_account_id && !db.prepare('SELECT id FROM accounts WHERE id = ? AND company_id = ?').get(b.default_account_id, cid(req))) throw L.httpErr(400, 'החשבון לא שייך לחברה');
-    db.prepare('UPDATE contacts SET kind=?, name=?, tax_id=?, email=?, phone=?, address=?, default_account_id=?, payment_terms=?, contact_person=?, notes=?, bank_code=?, bank_branch=?, bank_account=? WHERE id=? AND company_id=?')
-      .run(b.kind, b.name, b.tax_id || null, b.email || null, b.phone || null, b.address || null, b.default_account_id || null, b.payment_terms || null, b.contact_person || null, b.notes || null, b.bank_code || null, b.bank_branch || null, b.bank_account || null, req.params.id, cid(req));
+    db.prepare('UPDATE contacts SET kind=?, name=?, tax_id=?, email=?, phone=?, address=?, default_account_id=?, payment_terms=?, contact_person=?, notes=?, bank_code=?, bank_branch=?, bank_account=?, wht_rate=?, wht_valid_until=? WHERE id=? AND company_id=?')
+      .run(b.kind, b.name, b.tax_id || null, b.email || null, b.phone || null, b.address || null, b.default_account_id || null, b.payment_terms || null, b.contact_person || null, b.notes || null, b.bank_code || null, b.bank_branch || null, b.bank_account || null, whtRate(b.wht_rate), b.wht_valid_until || null, req.params.id, cid(req));
     return { ok: true };
   }));
 
@@ -884,7 +896,7 @@ function createApp(db) {
   // ---------- עובדים ושכר ----------
   const empFields = ['name', 'id_number', 'start_date', 'end_date', 'position', 'base_salary', 'credit_points', 'pension_employee_pct', 'pension_employer_pct',
     'severance_pct', 'study_employee_pct', 'study_employer_pct', 'car_value', 'bank_details', 'active', 'notes',
-    'pay_type', 'hourly_rate', 'hours_per_month', 'travel_monthly', 'other_allowances', 'vacation_days', 'recuperation_days', 'pension_fund', 'study_fund'];
+    'pay_type', 'hourly_rate', 'hours_per_month', 'travel_monthly', 'other_allowances', 'vacation_days', 'recuperation_days', 'pension_fund', 'study_fund', 'address', 'work_days', 'vacation_balance', 'sick_balance'];
   const empRow = (b) => {
     const o = {}; for (const f of empFields) o[f] = b[f] ?? null;
     o.base_salary = L.toAg(b.base_salary); o.car_value = L.toAg(b.car_value);
@@ -956,7 +968,7 @@ function createApp(db) {
   // ---------- מועדים ותזכורות ----------
   app.get('/api/deadlines', h((req) => {
     const rate = Number(getSetting('late_interest_rate') || 6);
-    return T.deadlines(db, { monthsBack: Number(req.query.months || 6) }).map(d => d.overdue && d.amount > 0 ? { ...d, late: SV.lateCost(d.amount, d.due_date, rate) } : d);
+    return T.deadlines(db, { monthsBack: Number(req.query.months || 6) }).filter(d => !d.company_id || canSee(req, d.company_id)).map(d => d.overdue && d.amount > 0 ? { ...d, late: SV.lateCost(d.amount, d.due_date, rate) } : d);
   }));
   app.post('/api/reminders', h((req) => {
     const b = req.body; const r = db.prepare('INSERT INTO reminders(company_id, title, due_date, notes) VALUES (?,?,?,?)').run(b.company_id || null, b.title, b.due_date || null, b.notes || null);
@@ -971,7 +983,7 @@ function createApp(db) {
   app.get('/api/backup', (req, res) => {
     if (req.user.role !== 'admin') return res.status(403).json({ error: 'רק מנהל יכול להוריד גיבוי' });
     const file = path.join(require('os').tmpdir(), `heshbon-backup-${Date.now()}.db`);
-    db.backup(file).then(() => res.download(file, `heshbon-backup-${new Date().toISOString().slice(0, 10)}.db`, () => fs.unlink(file, () => {})))
+    db.backup(file).then(() => res.download(file, `heshbon-backup-${new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date())}.db`, () => fs.unlink(file, () => {})))
       .catch(e => res.status(500).send(e.message));
   });
 
@@ -984,7 +996,7 @@ function createApp(db) {
 function autoBackup(db) {
   const dir = process.env.BACKUP_DIR || (process.env.DB_FILE ? path.join(path.dirname(path.resolve(process.env.DB_FILE)), 'backups') : path.join(__dirname, 'backups'));
   fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `heshbon-${new Date().toISOString().slice(0, 10)}.db`);
+  const file = path.join(dir, `heshbon-${new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date())}.db`);
   db.backup(file).then(() => {
     const old = fs.readdirSync(dir).filter(f => /^heshbon-.*\.db$/.test(f)).sort();
     for (const f of old.slice(0, Math.max(0, old.length - 30))) fs.unlinkSync(path.join(dir, f));

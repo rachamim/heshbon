@@ -1,16 +1,24 @@
+@font-face { font-family: "Heebo"; font-style: normal; font-weight: 400; font-display: swap; src: url("/fonts/heebo-hebrew-400-normal.woff2") format("woff2"); unicode-range: U+0307-0308, U+0590-05FF, U+200C-2010, U+20AA, U+25CC, U+FB1D-FB4F; }
+@font-face { font-family: "Heebo"; font-style: normal; font-weight: 500; font-display: swap; src: url("/fonts/heebo-hebrew-500-normal.woff2") format("woff2"); unicode-range: U+0307-0308, U+0590-05FF, U+200C-2010, U+20AA, U+25CC, U+FB1D-FB4F; }
+@font-face { font-family: "Heebo"; font-style: normal; font-weight: 600; font-display: swap; src: url("/fonts/heebo-hebrew-600-normal.woff2") format("woff2"); unicode-range: U+0307-0308, U+0590-05FF, U+200C-2010, U+20AA, U+25CC, U+FB1D-FB4F; }
+@font-face { font-family: "Heebo"; font-style: normal; font-weight: 700; font-display: swap; src: url("/fonts/heebo-hebrew-700-normal.woff2") format("woff2"); unicode-range: U+0307-0308, U+0590-05FF, U+200C-2010, U+20AA, U+25CC, U+FB1D-FB4F; }
+@font-face { font-family: "Heebo"; font-style: normal; font-weight: 400; font-display: swap; src: url("/fonts/heebo-latin-400-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+2000-206F, U+20AC, U+2122; }
+@font-face { font-family: "Heebo"; font-style: normal; font-weight: 600; font-display: swap; src: url("/fonts/heebo-latin-600-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+2000-206F, U+20AC, U+2122; }
+@font-face { font-family: "Heebo"; font-style: normal; font-weight: 700; font-display: swap; src: url("/fonts/heebo-latin-700-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+2000-206F, U+20AC, U+2122; }
 :root {
   --bg: #f4f5f7; --panel: #fff; --ink: #1d2433; --muted: #6b7385; --line: #e3e6ec;
   --brand: #1f5f8b; --brand-2: #e8f1f8; --ok: #1e7b4f; --ok-bg: #e6f4ec; --warn: #a15c00; --warn-bg: #fff4e0;
   --bad: #b42318; --bad-bg: #fdecea; --radius: 10px;
-  font-family: "Segoe UI", "Assistant", "Rubik", Arial, sans-serif;
+  font-family: "Heebo", "Segoe UI", Arial, sans-serif;
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--ink); font-size: 15px; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-size: 15px; line-height: 1.55; }
+.num, td, .stat b, .v, .big { font-variant-numeric: tabular-nums; }
 a { color: var(--brand); text-decoration: none; cursor: pointer; }
 a:hover { text-decoration: underline; }
-h1 { font-size: 22px; margin: 0 0 16px; }
-h2 { font-size: 17px; margin: 0 0 12px; }
-h3 { font-size: 15px; margin: 0 0 8px; color: var(--muted); font-weight: 600; }
+h1 { font-size: 25px; font-weight: 700; margin: 0 0 16px; letter-spacing: -.2px; }
+h2 { font-size: 18px; font-weight: 600; margin: 0 0 12px; }
+h3 { font-size: 15px; margin: 0 0 8px; color: var(--ink); font-weight: 600; }
 
 .layout { display: grid; grid-template-columns: 230px minmax(0, 1fr); min-height: 100vh; }
 .main { min-width: 0; }
@@ -158,14 +166,11 @@ details summary { cursor: pointer; color: var(--muted); }
   .card { overflow-x: auto; } input[style*="width:300px"] { width: 100% !important; }
   .side { position: static; height: auto; padding: 10px 0 0; }
   .side .logo { padding: 0 14px 8px; font-size: 18px; }
-  .side nav { display: flex; overflow-x: auto; white-space: nowrap; padding-bottom: 6px; }
-  .side nav a { padding: 8px 12px; font-size: 14px; flex: 0 0 auto; }
-  .side nav .sep { display: none; }
-  .side .ngroup { display: contents; }
-  .side .ngroup .nghead { display: none; }
-  .side .ngroup .ngitems { display: contents !important; }
-  .side .ngroup .ngitems a { padding: 8px 12px; font-size: 14px; }
-  .side .nbottom { display: contents; }
+  /* בטלפון: התפריט נפתח מכפתור ☰ ונסגר אחרי בחירה */
+  .side .mnav { display: inline-flex !important; }
+  .side nav { display: none; max-height: 75vh; overflow-y: auto; padding-bottom: 10px; }
+  .side.mopen nav { display: block; }
+  .side nav a { padding: 11px 16px; font-size: 15px; }
   .main { padding: 12px !important; }
   .modal { width: 96vw !important; max-width: 96vw !important; }
   .modal .mbody > div[style*="grid-template-columns:1fr 1fr"] { grid-template-columns: 1fr !important; }
@@ -188,3 +193,10 @@ details summary { cursor: pointer; color: var(--muted); }
 .helptoc { columns: 2; column-gap: 24px; } .helptoc a { display: block; padding: 3px 0; }
 @media (max-width: 760px) { .helpbar { margin: 8px 12px 12px; } .helptoc { columns: 1; } }
 .cdoc { border-top: 1px solid #eef2f6; padding: 8px 0; }
+
+/* מתג קטעים (בחירה בין שתי תצוגות) */
+.seg { display: inline-flex; background: #eef1f5; border-radius: 10px; padding: 3px; gap: 2px; }
+.seg a { padding: 6px 12px; border-radius: 8px; cursor: pointer; color: var(--ink, #1c2633); text-decoration: none; font-size: 14px; }
+.seg a.active { background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.08); font-weight: 600; }
+
+.side .mnav { display: none; margin-inline-start: auto; background: rgba(255,255,255,.1); color: #fff; border: 0; border-radius: 8px; padding: 6px 12px; font-size: 15px; align-items: center; gap: 6px; }

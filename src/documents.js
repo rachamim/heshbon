@@ -64,7 +64,7 @@ function createDocument(db, companyId, d) {
   const NP = require('./nonprofit'); NP.checkDocument(db, companyId, kind);
   if (KINDS[kind].side === 'sale' && !d.no_post) { const miss = L.issuerMissing(db, companyId);
     if (miss.length) { const e = L.httpErr(400, 'לפני המסמך הראשון צריך להשלים את פרטי העסק שמודפסים עליו: ' + miss.map(m => ({ vat_id: 'מספר עוסק / ח.פ / עמותה תקין', address: 'כתובת' })[m]).join(' ו') + '.'); e.preview = { code: 'company_details', missing: miss }; throw e; } }
-  const nonprofit = NP.isNonprofit(db, companyId);
+  const nonprofit = NP.noVat(db, companyId); // מלכ"ר או עוסק פטור: אין מע"מ
   const params = taxparams.get(db, Number(d.date.slice(0, 4)));
   const exempt = d.vat_exempt === true || d.vat_exempt === 1 || d.vat_exempt === '1';
   const vatRate = kind === 'sale_receipt' ? 0 : (exempt ? 0 : Number(d.vat_rate ?? params.vatRate));
@@ -88,6 +88,10 @@ function createDocument(db, companyId, d) {
   }
 
   const warnings = [];
+  if (kind === 'purchase_invoice' && vat > 0 && !nonprofit && net / 100 > allocationThreshold(d.date) && !d.allocation_number && !d.no_post)
+    warnings.push(`חשבונית ספק מעל ${allocationThreshold(d.date).toLocaleString('he-IL')} ₪ לפני מע"מ בלי מספר הקצאה — בלי מספר הקצאה אסור לקזז את המע"מ שלה. כדאי לבקש מהספק.`);
+  if (KINDS[kind].side === 'purchase' && Math.abs(Number(d.vat_deductible_pct) - 66.67) < 0.01 && d.is_asset && /רכב|ליסינג/.test(String(d.description || '') + String(d.contact_name || '')))
+    warnings.push('קנייה או ליסינג של רכב פרטי — בדרך כלל אין קיזוז מע"מ בכלל (תקנה 14). 2/3 חל על הוצאות שוטפות. כדאי לבדוק עם רואה החשבון.');
   if ((kind === 'sale_invoice' || kind === 'sale_invoice_receipt') && !exempt && net / 100 > allocationThreshold(d.date) && !d.allocation_number) {
     warnings.push(`החשבונית מעל ${allocationThreshold(d.date).toLocaleString('he-IL')} ₪ לפני מע"מ. אם הלקוח עוסק מורשה, צריך מספר הקצאה מרשות המסים (אפשר להוסיף אחר כך).`);
   }
@@ -97,6 +101,17 @@ function createDocument(db, companyId, d) {
   let number = d.number || (KINDS[kind].side === 'sale' ? String(nextNumber(db, companyId, kind)) : null);
   // מספור אוטומטי לא מדלג על מספר שכבר תפוס (למשל אחרי ייבוא)
   if (!d.number && KINDS[kind].side === 'sale') while (db.prepare('SELECT 1 FROM documents WHERE company_id = ? AND kind = ? AND number = ?').get(companyId, kind, number)) number = String(Number(number) + 1);
+  // ניכוי מס במקור שהלקוח ניכה: נכנס לבנק פחות, והיתרה נרשמת כמקדמה על חשבון המס (מקוזזת במקדמות)
+  const wht = ['sale_receipt', 'sale_invoice_receipt'].includes(kind) && d.wht ? L.toAg(d.wht) : 0;
+  if (wht < 0 || wht >= total) throw L.httpErr(400, 'סכום הניכוי במקור לא תקין');
+  // זיכוי על חשבונית מסוימת
+  let creditOf = null;
+  if (kind === 'sale_credit' && d.invoice_id) {
+    creditOf = db.prepare('SELECT * FROM documents WHERE id = ? AND company_id = ?').get(Number(d.invoice_id), companyId);
+    if (!creditOf || !['sale_invoice', 'sale_invoice_receipt'].includes(creditOf.kind)) throw L.httpErr(400, 'החשבונית לזיכוי לא נמצאה בחברה הזו');
+    const credited = db.prepare(`SELECT COALESCE(SUM(total),0) s FROM documents WHERE company_id = ? AND kind = 'sale_credit' AND ref_doc_id = ?`).get(companyId, creditOf.id).s;
+    if (total > creditOf.total - credited) throw L.httpErr(400, `הזיכוי גבוה מהיתרה שעוד לא זוכתה בחשבונית (${L.fromAg(creditOf.total - credited).toLocaleString('he-IL')} ₪)`);
+  }
   // קבלה על חשבון חשבונית: רק חשבונית מס של אותה חברה ואותו לקוח
   if (kind === 'sale_receipt' && d.invoice_id) {
     const inv = db.prepare('SELECT * FROM documents WHERE id = ? AND company_id = ?').get(Number(d.invoice_id), companyId);
@@ -140,12 +155,14 @@ function createDocument(db, companyId, d) {
     // רישום בהנהלת חשבונות (מסמך היסטורי מיובא שכבר רשום בספרים — בלי רישום כפול)
     if (d.no_post) { audit(db, companyId, 'document.import', { id: docId, kind, number, total }); return docId; }
     const lines = journalLinesFor(db, companyId, { kind, net, vat, total, accountId, vatDeductible, isAsset: !!d.is_asset, method: d.payment_method, bankAccountId: d.bank_account_id, standalone });
+    if (wht) { const pay = lines[0]; pay.debit -= wht; lines.push({ account_id: L.accountByRole(db, companyId, 'wht_received').id, debit: wht, memo: 'ניכוי מס במקור' }); db.prepare('UPDATE documents SET wht = ? WHERE id = ?').run(wht, docId); }
     const entryId = L.postEntry(db, companyId, {
       date: d.date, ref: number || d.supplier_number || null,
       description: `${KINDS[kind].label}${number ? ' ' + number : ''} - ${contact ? contact.name : (d.contact_name || '')}${d.description ? ' - ' + d.description : ''}`,
       source: 'document', source_id: docId, lines
     });
     db.prepare('UPDATE documents SET entry_id = ? WHERE id = ?').run(entryId, docId);
+    if (creditOf) { db.prepare('UPDATE documents SET ref_doc_id = ? WHERE id = ?').run(creditOf.id, docId); if (creditOf.kind === 'sale_invoice') applyPayment(db, creditOf.id, total, companyId); }
     if (kind === 'sale_receipt' && d.invoice_id) { applyPayment(db, Number(d.invoice_id), total, companyId); db.prepare('UPDATE documents SET ref_doc_id = ? WHERE id = ?').run(Number(d.invoice_id), docId); }
     audit(db, companyId, 'document.create', { id: docId, kind, number, total });
     return docId;
@@ -200,7 +217,7 @@ function cancelReceipt(db, companyId, id, reason) {
   const tx = db.transaction(() => {
     if (doc.entry_id) {
       const lines = db.prepare('SELECT account_id, debit, credit FROM journal_lines WHERE entry_id = ?').all(doc.entry_id).map(l => ({ account_id: l.account_id, debit: l.credit, credit: l.debit }));
-      const t = new Date().toISOString().slice(0, 10);
+      const t = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date());
       L.postEntry(db, companyId, { date: t < doc.date ? doc.date : t, ref: doc.number, description: `ביטול קבלה ${doc.number} - ${doc.contact_name || ''} - ${String(reason).trim()}`, source: 'document', source_id: doc.id, lines });
     }
     if (doc.ref_doc_id) { const inv = db.prepare('SELECT * FROM documents WHERE id = ? AND company_id = ?').get(doc.ref_doc_id, companyId);
@@ -244,7 +261,8 @@ function cancelDocument(db, companyId, id) {
   const tx = db.transaction(() => {
     if (doc.entry_id) L.deleteEntry(db, doc.entry_id);
     db.prepare('UPDATE bank_txns SET document_id = NULL WHERE document_id = ?').run(id);
-    db.prepare('DELETE FROM documents WHERE id = ?').run(id);
+    // המסמך נשאר בארכיון ומסומן מבוטל (לא מוחקים רשומות מהספרים)
+    db.prepare(`UPDATE documents SET status = 'cancelled', cancelled_at = datetime('now'), cancel_reason = COALESCE(cancel_reason, 'נמחק בטעות') WHERE id = ?`).run(id);
     audit(db, companyId, 'document.delete', { id, kind: doc.kind, total: doc.total });
   });
   tx();
@@ -268,6 +286,8 @@ function getDocument(db, companyId, id) {
   d.lines = db.prepare('SELECT * FROM document_lines WHERE document_id = ? ORDER BY id').all(id);
   d.kind_label = KINDS[d.kind].label;
   d.company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId);
+  if (d.ref_doc_id) d.ref_number = (db.prepare('SELECT number FROM documents WHERE id = ?').get(d.ref_doc_id) || {}).number;
+  d.credits = db.prepare(`SELECT id, number, total, date FROM documents WHERE company_id = ? AND kind = 'sale_credit' AND ref_doc_id = ?`).all(companyId, id);
   return d;
 }
 

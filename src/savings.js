@@ -2,7 +2,7 @@
 const L = require('./ledger');
 const taxparams = require('./taxparams');
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date()); // תאריך לפי שעון ישראל
 const daysAgo = (n) => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
 const sumWhere = (db, companyId, from, to, cond, args = []) => db.prepare(`SELECT COALESCE(SUM(jl.debit - jl.credit),0) AS s FROM journal_lines jl
   JOIN journal_entries je ON je.id = jl.entry_id JOIN accounts a ON a.id = jl.account_id
@@ -42,7 +42,7 @@ function paymentsWithoutInvoice(db, companyId, { from = daysAgo(365) } = {}) {
 function receivables(db, companyId) {
   const list = db.prepare(`SELECT d.id, d.number, d.date, d.due_date, d.total, d.paid_amount, d.contact_name, d.reminded_at, d.reminders, ct.email
     FROM documents d LEFT JOIN contacts ct ON ct.id = d.contact_id WHERE d.company_id = ? AND d.kind IN ('sale_invoice') AND d.status = 'open' ORDER BY d.date`).all(companyId)
-    .map(d => { const open = d.total - d.paid_amount; const age = Math.floor((Date.now() - new Date(d.due_date || d.date)) / 864e5); return { ...d, open, age, bucket: age > 60 ? '60+' : age > 45 ? '46-60' : age > 30 ? '31-45' : '0-30' }; })
+    .map(d => { const open = d.total - d.paid_amount; const age = Math.floor((Date.now() - new Date(d.due_date || d.date)) / 864e5); return { ...d, open, age, bucket: age < 0 ? 'טרם הגיע המועד' : age > 60 ? '60+' : age > 45 ? '46-60' : age > 30 ? '31-45' : '0-30' }; })
     .filter(d => d.open > 0);
   const buckets = {}; for (const d of list) buckets[d.bucket] = (buckets[d.bucket] || 0) + d.open;
   return { list, buckets, total: list.reduce((s, d) => s + d.open, 0) };

@@ -5,7 +5,7 @@ const B = require('./bank');
 const taxparams = require('./taxparams');
 const { audit } = require('./db');
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date()); // תאריך לפי שעון ישראל
 const norm = (s) => String(s || '').replace(/[״"'׳.,\-–()]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
 
 // יוצר צד קשור לכל אחת מהחברות שלנו (פעם אחת)

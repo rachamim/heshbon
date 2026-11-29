@@ -85,7 +85,10 @@ test('הרצת שכר ורישום', () => {
   const f = db.prepare(`SELECT * FROM filings WHERE kind = 'withholding'`).get();
   assert.strictEqual(f.due_date, '2026-11-15');
   P.unpostRun(db, cid, '2026-10');
-  assert.strictEqual(db.prepare('SELECT COUNT(*) AS n FROM journal_entries').get().n, 0);
+  // לא מוחקים מהספרים: נשארת המקורית + פקודה הפוכה, וסך כל החשבונות מתאפס
+  assert.strictEqual(db.prepare('SELECT COUNT(*) AS n FROM journal_entries').get().n, 2);
+  assert.strictEqual(db.prepare('SELECT COUNT(*) AS n FROM journal_entries WHERE reversed_by IS NOT NULL').get().n, 1);
+  for (const r of L.trialBalance(db, cid)) assert.strictEqual(r.balance, 0, r.name);
 });
 
 test('ייבוא דף בנק, הצעות שיוך ורישום', () => {
@@ -656,3 +659,47 @@ test('ביטול קבלה, פרטי עסק חובה, יתרות פתיחה ומ�
   assert.strictEqual(D.openBalances(db, c, 'sale').find(x => x.contact_name === 'לקוח ותיק').open, 236000);
 });
 
+
+test('ניכוי במקור: קבלה, קיזוז במקדמות, תשלום לספק; זיכוי מקושר לחשבונית', () => {
+  const db = DB.open(':memory:'); taxparams.seed(db);
+  const c = L.createCompany(db, { name: 'חברה', vat_period: 'monthly', advance_rate: 5 });
+  // לקוח שמנכה 5%
+  const inv = D.createDocument(db, c, { kind: 'sale_invoice', date: '2026-11-05', contact_name: 'לקוח', net: 10000 }).id;
+  const r = D.createDocument(db, c, { kind: 'sale_receipt', date: '2026-11-06', contact_name: 'לקוח', total: 11800, wht: 500, invoice_id: inv, payment_method: 'transfer' }).id;
+  assert.strictEqual(db.prepare('SELECT status FROM documents WHERE id = ?').get(inv).status, 'paid');
+  assert.strictEqual(L.balanceOf(db, L.accountByRole(db, c, 'wht_received').id, '2026-12-31'), 50000);
+  const a = T.advanceReport(db, c, '2026-11');
+  assert.strictEqual(a.amount, 50000); assert.strictEqual(a.whtOffset, 50000); assert.strictEqual(a.toPay, 0);
+  T.closeAdvance(db, c, '2026-11');
+  assert.strictEqual(L.balanceOf(db, L.accountByRole(db, c, 'wht_received').id, '2026-12-31'), 0);
+  // זיכוי מקושר
+  const inv2 = D.createDocument(db, c, { kind: 'sale_invoice', date: '2026-12-02', contact_name: 'לקוח', net: 1000 }).id;
+  D.createDocument(db, c, { kind: 'sale_credit', date: '2026-12-03', contact_name: 'לקוח', net: 400, invoice_id: inv2 });
+  let i2 = db.prepare('SELECT * FROM documents WHERE id = ?').get(inv2); assert.strictEqual(i2.status, 'open'); assert.strictEqual(i2.paid_amount, 47200);
+  assert.throws(() => D.createDocument(db, c, { kind: 'sale_credit', date: '2026-12-03', contact_name: 'לקוח', net: 700, invoice_id: inv2 }), /גבוה מהיתרה/);
+  D.createDocument(db, c, { kind: 'sale_credit', date: '2026-12-03', contact_name: 'לקוח', net: 600, invoice_id: inv2 });
+  assert.strictEqual(db.prepare('SELECT status FROM documents WHERE id = ?').get(inv2).status, 'paid');
+  // ספק עם אישור 20%: הבנק משלם נטו, הספק נסגר, הניכוי חוב לרשות
+  const sup = db.prepare(`INSERT INTO contacts(company_id, kind, name, wht_rate, wht_valid_until) VALUES (?, 'supplier', 'ספק', 20, '2027-03-31')`).run(c).lastInsertRowid;
+  const pi = D.createDocument(db, c, { kind: 'purchase_invoice', date: '2026-12-04', contact_id: Number(sup), net: 1000 }).id;
+  const ba = B.createBankAccount(db, c, { name: 'בנק', bank: '12', branch: '1', number: '2' });
+  db.prepare(`INSERT INTO bank_txns(bank_account_id, date, description, amount, status, hash) VALUES (?, '2026-12-10', 'ספק', ?, 'new', 'h1')`).run(ba, -98000);
+  const tid = db.prepare('SELECT id FROM bank_txns ORDER BY id DESC LIMIT 1').get().id;
+  B.postTxn(db, c, tid, { document_id: pi });
+  assert.strictEqual(db.prepare('SELECT status FROM documents WHERE id = ?').get(pi).status, 'paid');
+  assert.strictEqual(T.supplierWhtTotal(db, c, '2026-12-01', '2026-12-31'), 20000);
+  assert.strictEqual(T.whtYear(db, c, 2026).suppliers[0].wht, 20000);
+});
+
+test('עוסק פטור: קבלות בלבד, בלי מע"מ, מקדמות כרגיל, תקרת מחזור', () => {
+  const db = DB.open(':memory:'); taxparams.seed(db);
+  const c = L.createCompany(db, { name: 'פטור', entity_type: 'exempt', advance_rate: 3, vat_period: 'monthly' });
+  assert.throws(() => D.createDocument(db, c, { kind: 'sale_invoice', date: '2026-11-05', contact_name: 'x', net: 100 }), /קבלות בלבד/);
+  D.createDocument(db, c, { kind: 'sale_receipt', date: '2026-11-05', contact_name: 'x', total: 1000, payment_method: 'cash' });
+  const pi = D.createDocument(db, c, { kind: 'purchase_invoice', date: '2026-11-06', contact_name: 'ספק', total: 118 }).id;
+  assert.strictEqual(L.balanceOf(db, L.accountByRole(db, c, 'vat_in').id, '2026-12-31'), 0);
+  assert.strictEqual(T.advanceReport(db, c, '2026-11').amount, 3000);
+  const dl = T.deadlines(db, { today: '2026-12-20', monthsBack: 2 }).filter(x => x.company_id === c);
+  assert.ok(dl.some(x => x.kind === 'advance') && !dl.some(x => x.kind === 'vat'));
+  const NP = require('../src/nonprofit'); assert.strictEqual(NP.exemptTurnover(db, c, 2026).turnover, 100000);
+});

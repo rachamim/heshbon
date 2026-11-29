@@ -91,7 +91,7 @@ function createCompany(db, data) {
   const tx = db.transaction(() => {
     const r = db.prepare(`INSERT INTO companies(name, vat_id, deductions_file, address, phone, email, vat_period, advance_rate, notes, start_date, entity_type)
       VALUES (@name, @vat_id, @deductions_file, @address, @phone, @email, @vat_period, @advance_rate, @notes, @start_date, @entity_type)`).run({
-      entity_type: data.entity_type === 'nonprofit' ? 'nonprofit' : 'company',
+      entity_type: ['nonprofit', 'exempt'].includes(data.entity_type) ? data.entity_type : 'company',
       start_date: data.start_date || new Date().toISOString().slice(0, 8) + '01',
       name: data.name, vat_id: data.vat_id || null, deductions_file: data.deductions_file || null,
       address: data.address || null, phone: data.phone || null, email: data.email || null,
@@ -130,7 +130,7 @@ function updateCompany(db, id, data) {
   if (data.vat_id && String(data.vat_id) !== String(cur.vat_id || '') && !validTaxId(data.vat_id)) throw httpErr(400, 'המספר (ח.פ / עוסק מורשה / עמותה) לא תקין — ספרת הביקורת לא מתאימה. בדוק שהוקלד נכון.');
   const m = { ...cur, ...data };
   db.prepare(`UPDATE companies SET name=@name, vat_id=@vat_id, deductions_file=@deductions_file, address=@address, phone=@phone,
-    email=@email, vat_period=@vat_period, advance_rate=@advance_rate, active=@active, notes=@notes, start_date=@start_date, entity_type=@entity_type WHERE id=@id`).run({ ...m, entity_type: m.entity_type === 'nonprofit' ? 'nonprofit' : 'company', start_date: m.start_date || null, advance_rate: Number(m.advance_rate || 0), id });
+    email=@email, vat_period=@vat_period, advance_rate=@advance_rate, active=@active, notes=@notes, start_date=@start_date, entity_type=@entity_type WHERE id=@id`).run({ ...m, entity_type: ['nonprofit', 'exempt'].includes(m.entity_type) ? m.entity_type : 'company', start_date: m.start_date || null, advance_rate: Number(m.advance_rate || 0), id });
   require('./nonprofit').applyType(db, id);
   audit(db, id, 'company.update', data);
 }
@@ -150,6 +150,8 @@ function accountByCode(db, companyId, code) {
 function createAccount(db, companyId, data) {
   if (!data.code || !data.name || !data.type) throw httpErr(400, 'חובה למלא קוד, שם וסוג חשבון');
   if (accountByCode(db, companyId, data.code)) throw httpErr(400, `קוד החשבון ${data.code} כבר קיים`);
+  if (!TYPE_LABELS[data.type]) throw httpErr(400, 'סוג חשבון לא מוכר');
+  if (!String(data.code || '').trim() || !String(data.name || '').trim()) throw httpErr(400, 'חובה קוד ושם לחשבון');
   const r = db.prepare('INSERT INTO accounts(company_id, code, name, type, role, group_name, taxable) VALUES (?,?,?,?,?,?,?)')
     .run(companyId, String(data.code), data.name, data.type, data.role || null, data.group_name || TYPE_LABELS[data.type], data.taxable === 0 ? 0 : 1);
   return Number(r.lastInsertRowid);
@@ -187,9 +189,14 @@ function deleteEntry(db, entryId, { force = false } = {}) {
   if (!force) { const e = db.prepare('SELECT company_id, date, source FROM journal_entries WHERE id = ?').get(entryId);
     if (e && !['vat', 'advance'].includes(e.source)) { const ids = db.prepare('SELECT account_id FROM journal_lines WHERE entry_id = ?').all(entryId).map(r => r.account_id);
       const p = lockedPeriod(db, e.company_id, e.date, ids); if (p) throw httpErr(400, `תקופת המע"מ ${p.label} כבר דווחה. כדי לשנות בה משהו, פותחים אותה מחדש במסך מע"מ (ומגישים דוח מתקן).`); } }
-  // ניתוק הפניות לפני מחיקה
+  // ניתוק הפניות. לא מוחקים מהספרים (הוראות ניהול ספרים): רושמים פקודה הפוכה באותו תאריך, והמקורית נשארת ומסומנת כמבוטלת
   for (const t of ['documents', 'bank_txns', 'payroll_runs', 'filings']) db.prepare(`UPDATE ${t} SET entry_id = NULL WHERE entry_id = ?`).run(entryId);
-  db.prepare('DELETE FROM journal_entries WHERE id = ?').run(entryId);
+  const e = db.prepare('SELECT * FROM journal_entries WHERE id = ?').get(entryId); if (!e || e.reversed_by) return;
+  const r = db.prepare(`INSERT INTO journal_entries(company_id, date, ref, description, source, source_id, reverses) VALUES (?,?,?,?,?,?,?)`)
+    .run(e.company_id, e.date, e.ref, `ביטול: ${e.description || ''}`.slice(0, 300), e.source, e.source_id, e.id);
+  const ins = db.prepare('INSERT INTO journal_lines(entry_id, account_id, debit, credit, memo) VALUES (?,?,?,?,?)');
+  for (const l of db.prepare('SELECT * FROM journal_lines WHERE entry_id = ?').all(entryId)) ins.run(r.lastInsertRowid, l.account_id, l.credit, l.debit, l.memo);
+  db.prepare('UPDATE journal_entries SET reversed_by = ? WHERE id = ?').run(r.lastInsertRowid, entryId);
 }
 
 function getEntry(db, id) {

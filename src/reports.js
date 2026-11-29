@@ -53,7 +53,7 @@ function pcn874(db, companyId, ym) {
   const bookInput = rep.inputVat + rep.inputAssetsVat;
   if (Math.abs(bookInput - docInput) > 100) warnings.push(`מע"מ תשומות בספרים (${L.fromAg(bookInput).toLocaleString('he-IL')} ₪) שונה ממה שיש בחשבוניות ספק (${L.fromAg(docInput).toLocaleString('he-IL')} ₪). כנראה יש הוצאות שנרשמו מהבנק בלי חשבונית — כדי לקזז, צריך לרשום את החשבוניות עצמן.`);
 
-  const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date()).replace(/-/g, '');
   const header = 'O' + pad(vatId, 9) + p.key.replace('-', '') + '1' + today
     + sign(rep.taxableSales) + pad(shek(rep.taxableSales), 11) + sign(rep.outputVat) + pad(shek(rep.outputVat), 9)
     + '+' + pad(0, 11) + '+' + pad(0, 9) + pad(salesCount, 9)
@@ -89,10 +89,12 @@ const LINKS = {
   report126: 'https://www.gov.il/he/service/report126',
   registrar: 'https://www.gov.il/he/service/companies_annual_report',
   annual: 'https://www.gov.il/he/service/reporting-and-payment-annual-tax-report-2025-companies',
+  np1215: 'https://www.gov.il/he/service/itc1215',
+  npRegistrar: 'https://www.gov.il/he/service/association_annual_reporting_obligations',
 };
 
-function center(db, { today = new Date().toISOString().slice(0, 10) } = {}) {
-  const items = T.deadlines(db, { today, monthsBack: 4 }).filter(x => ['vat', 'advance', 'withholding'].includes(x.kind));
+function center(db, { today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date()) } = {}) {
+  const items = T.deadlines(db, { today, monthsBack: 4 }).filter(x => ['vat', 'advance', 'withholding', 'payroll_tax'].includes(x.kind));
   const out = [];
   for (const x of items) {
     if (x.status === 'paid' && x.due_date < today) continue; // מה שכבר נסגר ושולם — לא מציגים
@@ -108,16 +110,22 @@ function center(db, { today = new Date().toISOString().slice(0, 10) } = {}) {
         it.files.push({ label: 'קובץ מע"מ מפורט (PCN874)', url: `/api/c/${x.company_id}/pcn874/${x.period}` });
       } else if (x.kind === 'advance') {
         const a = T.advanceReport(db, x.company_id, x.period);
-        it.fields = [['מחזור עסקאות', a.turnover], ['שיעור מקדמה', null, `${a.rate || 0}%`], ['מקדמה לתשלום', a.amount]];
-        it.amount = a.amount; it.warnings = a.warnings;
+        it.fields = [['מחזור עסקאות', a.turnover], ['שיעור מקדמה', null, `${a.rate || 0}%`], ...(a.whtOffset ? [['מקדמה לפי מחזור', a.amount], ['קיזוז ניכוי במקור מלקוחות', a.whtOffset]] : []), ['מקדמה לתשלום', a.toPay]];
+        it.amount = a.toPay; it.warnings = a.warnings;
       } else if (x.kind === 'withholding') {
         const r = P.report102(db, x.company_id, x.period);
-        if (!r) { it.warnings.push('עוד לא הוכנה משכורת לחודש הזה (מסך "שכר ועובדים").'); }
-        else {
+        const sup = T.supplierWhtTotal(db, x.company_id, `${x.period}-01`, `${x.period}-31`);
+        const hasEmp = db.prepare('SELECT COUNT(*) n FROM employees WHERE company_id = ? AND active = 1').get(x.company_id).n > 0;
+        if (!r && hasEmp) { it.warnings.push('עוד לא הוכנה משכורת לחודש הזה (מסך "שכר ועובדים").'); }
+        if (r) {
           it.fields = [['מספר עובדים', null, String(r.employees)], ['שכר ברוטו', r.gross], ['ניכוי מס הכנסה', r.incomeTax],
-            ['ביטוח לאומי ובריאות — עובד', r.niEmployee + r.healthEmployee], ['ביטוח לאומי — מעסיק', r.niEmployer], ['סה"כ לתשלום', r.totalToPay]];
+            ['ביטוח לאומי ובריאות — עובד', r.niEmployee + r.healthEmployee], ['ביטוח לאומי — מעסיק', r.niEmployer]];
           it.amount = r.totalToPay;
         }
+        if (sup) { it.fields.push(['ניכוי במקור מתשלומים לספקים', sup]); it.amount = (it.amount || 0) + sup; }
+        if (r || sup) it.fields.push(['סה"כ לתשלום', it.amount]);
+      } else if (x.kind === 'payroll_tax') {
+        it.fields = [['מס שכר (7.5% מהשכר)', x.amount || 0]]; it.amount = x.amount; it.warnings.push('מועד ואופן התשלום של מס שכר — לבדיקה מול רואה החשבון.');
       }
     } catch (e) { it.warnings.push(e.message); }
     out.push(it);
@@ -134,9 +142,18 @@ function center(db, { today = new Date().toISOString().slice(0, 10) } = {}) {
       annual.push({ company_id: c.id, company: c.name, title: `טופס 106 לכל עובד — שנת ${prev}`, due: `${y}-03-31`, how: 'מדפיסים ונותנים לכל עובד.', files: emps.map(e => ({ label: e.name, url: `/api/c/${c.id}/form106/${prev}/${e.id}` })) });
       annual.push({ company_id: c.id, company: c.name, title: `דוח 126 שנתי (שכר) — שנת ${prev}`, due: `${y}-04-30`, how: 'הריכוז מוכן — משדרים באתר רשות המסים.', link: LINKS.report126, files: [{ label: 'ריכוז 126', url: `/api/c/${c.id}/report126/${prev}` }] });
     }
-    annual.push({ company_id: c.id, company: c.name, title: `דוח 856 (ניכוי במקור מספקים) — שנת ${prev}`, due: `${y}-04-30`, how: 'רק אם נוכה מס במקור בתשלומים לספקים.', link: LINKS.report126 });
-    annual.push({ company_id: c.id, company: c.name, title: `דוח שנתי 1214 ומאזן — שנת ${prev}`, due: null, how: 'מוגש וחתום ע"י רואה החשבון. מסך "דוחות" ← "ייצוא לרו"ח" מכין לו את כל החומר.', link: LINKS.annual });
-    annual.push({ company_id: c.id, company: c.name, title: `דיווח שנתי לרשם החברות — ${cy}`, due: null, how: 'אגרה ועדכון פרטים, פעם בשנה, באתר "תאגידים ברשת".', link: LINKS.registrar });
+    const w = T.whtYear(db, c.id, prev);
+    if (w.suppliers.length) annual.push({ company_id: c.id, company: c.name, title: `דוח 856 (ניכוי במקור מספקים) — שנת ${prev}`, due: `${y}-04-30`, how: `נוכה מ־${w.suppliers.length} ספקים. הרשימה המלאה: דוחות ← ניכוי במקור.`, link: LINKS.report126 });
+    if (c.entity_type === 'exempt') {
+      annual.push({ company_id: c.id, company: c.name, title: `הצהרת עוסק פטור על מחזור ${prev} למע"מ`, due: `${prev + 1}-01-31`, how: `עד 31 בינואר. המחזור לפי הקבלות: ${(require('./nonprofit').exemptTurnover(db, c.id, prev).turnover / 100).toLocaleString('he-IL')} ₪.`, link: 'https://www.gov.il/he/service/vat-exempt-dealer-annual-statement' });
+    }
+    if (c.entity_type === 'nonprofit') {
+      annual.push({ company_id: c.id, company: c.name, title: `דוח כספי ודוח מילולי לרשם העמותות — שנת ${prev}`, due: `${prev + 1}-06-30`, how: 'עד 30 ביוני בשנה שאחרי שנת הדוח (רואה חשבון בהסדר אורכות — מאוחר יותר). נדרש גם לאישור ניהול תקין.', link: LINKS.npRegistrar });
+      annual.push({ company_id: c.id, company: c.name, title: `טופס 1215 (דוח שנתי של מוסד ציבורי / מלכ"ר) — שנת ${prev}`, due: null, how: 'מוגש לרשות המסים, בדרך כלל ע"י רואה החשבון. "דוחות" ← "ייצוא לרו"ח" מכין את החומר.', link: LINKS.np1215 });
+    } else {
+      annual.push({ company_id: c.id, company: c.name, title: `דוח שנתי 1214 ומאזן — שנת ${prev}`, due: null, how: 'מוגש וחתום ע"י רואה החשבון. מסך "דוחות" ← "ייצוא לרו"ח" מכין לו את כל החומר.', link: LINKS.annual });
+      annual.push({ company_id: c.id, company: c.name, title: `דיווח שנתי לרשם החברות — ${cy}`, due: null, how: 'אגרה ועדכון פרטים, פעם בשנה, באתר "תאגידים ברשת".', link: LINKS.registrar });
+    }
   }
   return { today, items: out, annual };
 }

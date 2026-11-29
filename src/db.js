@@ -425,7 +425,8 @@ function open(file) {
   // תנאי העסקה לפי ההסכם
   const ecols = db.prepare('PRAGMA table_info(employees)').all().map(c => c.name);
   const addE = (col, def) => { if (!ecols.includes(col)) db.exec(`ALTER TABLE employees ADD COLUMN ${col} ${def}`); };
-  addE('pay_type', "TEXT NOT NULL DEFAULT 'monthly'");   // monthly | hourly
+  addE('pay_type', "TEXT NOT NULL DEFAULT 'monthly'");
+  addE('address', 'TEXT'); addE('work_days', 'REAL'); addE('vacation_balance', 'REAL'); addE('sick_balance', 'REAL');   // monthly | hourly
   addE('hourly_rate', 'INTEGER NOT NULL DEFAULT 0');     // אגורות לשעה
   addE('hours_per_month', 'REAL NOT NULL DEFAULT 182');
   addE('travel_monthly', 'INTEGER NOT NULL DEFAULT 0');  // החזר נסיעות חודשי, אגורות
@@ -450,7 +451,16 @@ function open(file) {
   db.exec(`UPDATE accounts SET type = 'liability' WHERE role = 'suspense' AND type = 'other'`);
   db.exec(`UPDATE accounts SET taxable = 0 WHERE type = 'income' AND taxable = 1 AND company_id IN (SELECT id FROM companies WHERE entity_type = 'nonprofit')`);
   if (!docCols.includes('project')) db.exec('ALTER TABLE documents ADD COLUMN project TEXT');
-  for (const [c, t] of [['ref_doc_id', 'INTEGER'], ['cancel_reason', 'TEXT'], ['cancelled_at', 'TEXT'], ['is_opening', 'INTEGER NOT NULL DEFAULT 0']]) if (!docCols.includes(c)) db.exec(`ALTER TABLE documents ADD COLUMN ${c} ${t}`);
+  const jeCols = db.prepare('PRAGMA table_info(journal_entries)').all().map(c => c.name);
+  if (!jeCols.includes('reversed_by')) db.exec('ALTER TABLE journal_entries ADD COLUMN reversed_by INTEGER');
+  if (!jeCols.includes('reverses')) db.exec('ALTER TABLE journal_entries ADD COLUMN reverses INTEGER');
+  const uCols = db.prepare('PRAGMA table_info(users)').all().map(c => c.name);
+  if (!uCols.includes('company_ids')) db.exec('ALTER TABLE users ADD COLUMN company_ids TEXT');
+  const fCols = db.prepare('PRAGMA table_info(filings)').all().map(c => c.name);
+  if (!fCols.includes('wht_offset')) db.exec('ALTER TABLE filings ADD COLUMN wht_offset INTEGER NOT NULL DEFAULT 0');
+  const ctCols = db.prepare('PRAGMA table_info(contacts)').all().map(c => c.name);
+  for (const [c, t] of [['wht_rate', 'REAL'], ['wht_valid_until', 'TEXT']]) if (!ctCols.includes(c)) db.exec(`ALTER TABLE contacts ADD COLUMN ${c} ${t}`);
+  for (const [c, t] of [['wht', 'INTEGER NOT NULL DEFAULT 0'], ['ref_doc_id', 'INTEGER'], ['cancel_reason', 'TEXT'], ['cancelled_at', 'TEXT'], ['is_opening', 'INTEGER NOT NULL DEFAULT 0']]) if (!docCols.includes(c)) db.exec(`ALTER TABLE documents ADD COLUMN ${c} ${t}`);
   if (!docCols.includes('invoice_link')) db.exec('ALTER TABLE documents ADD COLUMN invoice_link INTEGER NOT NULL DEFAULT 0');
   if (!docCols.includes('reminders')) db.exec('ALTER TABLE documents ADD COLUMN reminders INTEGER NOT NULL DEFAULT 0');
   require('./taxparams').seed(db);

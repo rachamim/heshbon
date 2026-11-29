@@ -208,12 +208,21 @@ function postTxn(db, companyId, txnId, opts = {}) {
       lines = incoming ? [{ account_id: t.bank_ledger, debit: amt }, { account_id: ctl, credit: amt }]
         : [{ account_id: ctl, debit: amt }, { account_id: t.bank_ledger, credit: amt }];
       docId = doc.id;
-      D.applyPayment(db, doc.id, amt, companyId);
+      // תשלום לספק שנוכה ממנו מס במקור: הספק נסגר על הסכום המלא, והניכוי נרשם כחוב לרשות (102)
+      let wht = 0;
+      if (!incoming && doc.kind === 'purchase_invoice') {
+        const contact = doc.contact_id ? db.prepare('SELECT * FROM contacts WHERE id = ?').get(doc.contact_id) : null;
+        const w = require('./sales').supplierWht(doc, contact, t.date);
+        if (opts.wht != null && opts.wht !== '') wht = L.toAg(opts.wht);
+        else if (w.wht && Math.abs(amt + w.wht - (doc.total - doc.paid_amount)) <= 100) wht = w.wht; // הבנק שילם בדיוק את הנטו
+        if (wht) { lines[0].debit += wht; lines.push({ account_id: L.accountByRole(db, companyId, 'tax_withheld').id, credit: wht, memo: 'ניכוי במקור מספק' }); }
+      }
+      D.applyPayment(db, doc.id, amt + wht, companyId);
     } else {
       if (!opts.account_id) throw L.httpErr(400, 'בחר חשבון לשיוך');
       const accountId = Number(opts.account_id);
       // מלכ"ר לא מקזז ולא גובה מע"מ — כל הסכום הוא הוצאה/הכנסה
-      const vatPct = require('./nonprofit').isNonprofit(db, companyId) ? 0 : Number(opts.vat_pct || 0);
+      const vatPct = require('./nonprofit').noVat(db, companyId) ? 0 : Number(opts.vat_pct || 0);
       if (incoming) {
         lines = [{ account_id: t.bank_ledger, debit: amt }, { account_id: accountId, credit: amt }];
         const acc = db.prepare('SELECT * FROM accounts WHERE id = ?').get(accountId);

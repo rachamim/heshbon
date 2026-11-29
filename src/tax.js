@@ -122,8 +122,13 @@ function advanceReport(db, companyId, ym) {
   const amount = Math.round(turnover * Number(company.advance_rate || 0) / 100);
   const filing = db.prepare(`SELECT * FROM filings WHERE company_id = ? AND kind = 'advance' AND period = ?`).get(companyId, p.key);
   const warnings = [];
+  // ניכוי במקור שלקוחות ניכו מאיתנו ועוד לא קוזז — מקטין את המקדמה לתשלום
+  const whtAcc = db.prepare(`SELECT id FROM accounts WHERE company_id = ? AND role = 'wht_received'`).get(companyId);
+  const whtAvailable = whtAcc ? Math.max(0, L.balanceOf(db, whtAcc.id, p.to)) : 0;
+  const whtOffset = filing && filing.entry_id ? (filing.wht_offset || 0) : Math.min(amount, whtAvailable);
+  const toPay = amount - whtOffset;
   if (!company.advance_rate) warnings.push('שיעור המקדמות של החברה הוא 0%. אם יש רווח, יצטבר חוב מס עם הפרשי הצמדה וריבית. עדכן את השיעור בהגדרות החברה לפי מה שקבע פקיד השומה.');
-  return { period: p, turnover, rate: company.advance_rate, amount, dueDate: dueDate(p.endYear, p.endMonth, params.deadlines.advance), filing, warnings };
+  return { period: p, turnover, rate: company.advance_rate, amount, whtAvailable, whtOffset, toPay, dueDate: dueDate(p.endYear, p.endMonth, params.deadlines.advance), filing, warnings };
 }
 
 function closeAdvance(db, companyId, ym, { confirmation, notes } = {}) {
@@ -132,13 +137,15 @@ function closeAdvance(db, companyId, ym, { confirmation, notes } = {}) {
   const tx = db.transaction(() => {
     let entryId = null;
     if (rep.amount > 0) {
-      entryId = L.postEntry(db, companyId, { date: rep.period.to, ref: `מקדמות ${rep.period.label}`, description: `מקדמות מס הכנסה ${rep.period.label}`, source: 'advance',
-        lines: [{ account_id: L.accountByRole(db, companyId, 'advances_paid').id, debit: rep.amount }, { account_id: L.accountByRole(db, companyId, 'advances_payable').id, credit: rep.amount }] });
+      const lines = [{ account_id: L.accountByRole(db, companyId, 'advances_paid').id, debit: rep.amount }, { account_id: L.accountByRole(db, companyId, 'advances_payable').id, credit: rep.toPay }];
+      if (rep.whtOffset) lines.push({ account_id: L.accountByRole(db, companyId, 'wht_received').id, credit: rep.whtOffset, memo: 'קיזוז ניכוי במקור' });
+      entryId = L.postEntry(db, companyId, { date: rep.period.to, ref: `מקדמות ${rep.period.label}`, description: `מקדמות מס הכנסה ${rep.period.label}${rep.whtOffset ? ' (בקיזוז ניכוי במקור)' : ''}`, source: 'advance', lines });
     }
     db.prepare(`INSERT INTO filings(company_id, kind, period, due_date, amount, status, confirmation, notes, entry_id)
       VALUES (?, 'advance', ?, ?, ?, 'filed', ?, ?, ?)
       ON CONFLICT(company_id, kind, period) DO UPDATE SET amount = excluded.amount, status='filed', confirmation = excluded.confirmation, notes = excluded.notes, entry_id = excluded.entry_id, updated_at = datetime('now')`)
-      .run(companyId, rep.period.key, rep.dueDate, rep.amount, confirmation || null, notes || null, entryId);
+      .run(companyId, rep.period.key, rep.dueDate, rep.toPay, confirmation || null, notes || null, entryId);
+    db.prepare(`UPDATE filings SET wht_offset = ? WHERE company_id = ? AND kind = 'advance' AND period = ?`).run(rep.whtOffset, companyId, rep.period.key);
     audit(db, companyId, 'advance.close', { period: rep.period.key, amount: rep.amount });
   });
   tx();
@@ -160,7 +167,7 @@ function setFilingStatus(db, companyId, kind, period, status, extra = {}) {
 const KIND_LABEL = { vat: 'דוח מע"מ', advance: 'מקדמות מס הכנסה', withholding: 'דוח 102 - ניכויים', ni: 'ביטוח לאומי (102)', payroll_tax: 'מס שכר (מלכ"ר)', annual: 'דוח שנתי', other: 'אחר' };
 
 // לוח מועדים: כל הדיווחים הצפויים ב־monthsBack חודשים אחורה ועד חודש קדימה, עם הסטטוס שלהם
-function deadlines(db, { today = new Date().toISOString().slice(0, 10), monthsBack = 6 } = {}) {
+function deadlines(db, { today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date()), monthsBack = 6 } = {}) {
   const companies = db.prepare('SELECT * FROM companies WHERE active = 1').all();
   const out = [];
   const [ty, tm] = today.split('-').map(Number);
@@ -177,18 +184,19 @@ function deadlines(db, { today = new Date().toISOString().slice(0, 10), monthsBa
       const np = c.entity_type === 'nonprofit'; // מלכ"ר: אין דיווח מע"מ ומקדמות; במקומם מס שכר
       if (!np && !seen.has(p.key) && p.to < today) {
         seen.add(p.key);
-        for (const kind of ['vat', 'advance']) {
+        for (const kind of c.entity_type === 'exempt' ? ['advance'] : ['vat', 'advance']) {
           const f = db.prepare('SELECT * FROM filings WHERE company_id = ? AND kind = ? AND period = ?').get(c.id, kind, p.key);
           if (beforeStart && !f) continue;
           out.push({ company_id: c.id, company: c.name, kind, kind_label: KIND_LABEL[kind], period: p.key, period_label: p.label,
             due_date: dueDate(p.endYear, p.endMonth, params.deadlines[kind]), status: f ? f.status : 'open', amount: f ? f.amount : null });
         }
       }
-      if (hasEmployees) {
+      const supWht = supplierWhtTotal(db, c.id, `${ym}-01`, `${ym}-31`);
+      if (hasEmployees || supWht) {
         const f = db.prepare(`SELECT * FROM filings WHERE company_id = ? AND kind = 'withholding' AND period = ?`).get(c.id, ym);
         if (!(beforeStart && !f)) out.push({ company_id: c.id, company: c.name, kind: 'withholding', kind_label: KIND_LABEL.withholding, period: ym, period_label: `${pad(m)}/${y}`,
-          due_date: dueDate(y, m, params.deadlines.withholding), status: f ? f.status : 'open', amount: f ? f.amount : null });
-        if (np) {
+          due_date: dueDate(y, m, params.deadlines.withholding), status: f ? f.status : 'open', amount: f ? f.amount : (supWht || null), note: supWht ? `כולל ${L.fromAg(supWht).toLocaleString('he-IL')} ₪ שנוכו במקור מספקים` : undefined });
+        if (np && hasEmployees) {
           const g = db.prepare(`SELECT * FROM filings WHERE company_id = ? AND kind = 'payroll_tax' AND period = ?`).get(c.id, ym);
           if (!(beforeStart && !g)) out.push({ company_id: c.id, company: c.name, kind: 'payroll_tax', kind_label: KIND_LABEL.payroll_tax || 'מס שכר', period: ym, period_label: `${pad(m)}/${y}`,
             due_date: dueDate(y, m, params.deadlines.withholding), status: g ? g.status : 'open', amount: g ? g.amount : null, note: 'מועד ודרך הדיווח — לבדיקה מול רו"ח' });
@@ -205,4 +213,21 @@ function deadlines(db, { today = new Date().toISOString().slice(0, 10), monthsBa
   return out.sort((a, b) => (a.due_date || '9').localeCompare(b.due_date || '9'));
 }
 
-module.exports = { periodFor, dueDate, vatReport, closeVat, reopenFiling, advanceReport, closeAdvance, setFilingStatus, deadlines, KIND_LABEL };
+// ניכוי במקור מספקים בתקופה (נרשם בתשלום לספק)
+function supplierWhtTotal(db, companyId, from, to) {
+  return db.prepare(`SELECT COALESCE(SUM(jl.credit - jl.debit),0) s FROM journal_lines jl JOIN journal_entries je ON je.id = jl.entry_id JOIN accounts a ON a.id = jl.account_id
+    WHERE je.company_id = ? AND a.role = 'tax_withheld' AND jl.memo = 'ניכוי במקור מספק' AND je.date BETWEEN ? AND ?`).get(companyId, from, to).s;
+}
+// ריכוז ניכוי במקור לשנה: מה שספקים נוכו (לדוח 856) ומה שלקוחות ניכו מאיתנו (לדוח השנתי)
+function whtYear(db, companyId, year) {
+  const from = `${year}-01-01`, to = `${year}-12-31`;
+  const suppliers = db.prepare(`SELECT c.name, c.tax_id, c.wht_rate, SUM(jl.credit) AS wht, COUNT(DISTINCT je.id) AS payments,
+      SUM((SELECT x.debit FROM journal_lines x JOIN accounts xa ON xa.id = x.account_id WHERE x.entry_id = je.id AND xa.role = 'suppliers')) AS gross
+    FROM journal_lines jl JOIN journal_entries je ON je.id = jl.entry_id JOIN accounts a ON a.id = jl.account_id
+    JOIN bank_txns bt ON bt.entry_id = je.id LEFT JOIN documents d ON d.id = bt.document_id LEFT JOIN contacts c ON c.id = d.contact_id
+    WHERE je.company_id = ? AND a.role = 'tax_withheld' AND jl.memo = 'ניכוי במקור מספק' AND je.date BETWEEN ? AND ? GROUP BY c.id ORDER BY wht DESC`).all(companyId, from, to);
+  const customers = db.prepare(`SELECT contact_name AS name, contact_tax_id AS tax_id, SUM(wht) AS wht, SUM(total) AS gross, COUNT(*) AS docs FROM documents
+    WHERE company_id = ? AND wht > 0 AND status <> 'cancelled' AND date BETWEEN ? AND ? GROUP BY contact_id ORDER BY wht DESC`).all(companyId, from, to);
+  return { year, suppliers, customers };
+}
+module.exports = { supplierWhtTotal, whtYear, periodFor, dueDate, vatReport, closeVat, reopenFiling, advanceReport, closeAdvance, setFilingStatus, deadlines, KIND_LABEL };

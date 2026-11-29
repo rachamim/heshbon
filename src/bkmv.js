@@ -215,7 +215,7 @@ function importDocs(db, companyId, data, { post, from }, result) {
       try {
         db.prepare(`INSERT INTO cheques(company_id, direction, number, contact_name, amount, issue_date, due_date, status, source, note)
           VALUES (?,?,?,?,?,?,?,?,?,?)`).run(companyId, 'in', p.cheque, d.name, Math.abs(p.amount), d.date, p.due || d.date,
-          (p.due || d.date) > new Date().toISOString().slice(0, 10) ? 'pending' : 'cleared', 'bkmv', `קבלה ${d.number}${p.bank ? ` · בנק ${p.bank}-${p.branch}` : ''}`);
+          (p.due || d.date) > new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date()) ? 'pending' : 'cleared', 'bkmv', `קבלה ${d.number}${p.bank ? ` · בנק ${p.bank}-${p.branch}` : ''}`);
       } catch { }
     }
     result.docs++;

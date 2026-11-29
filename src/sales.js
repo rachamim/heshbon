@@ -5,7 +5,7 @@ const crypto = require('crypto');
 const fs = require('fs'); const path = require('path');
 const L = require('./ledger');
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date()); // תאריך לפי שעון ישראל
 const addDays = (d, n) => { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 const endOfMonth = (d) => { const x = new Date(d + 'T12:00:00Z'); return new Date(Date.UTC(x.getUTCFullYear(), x.getUTCMonth() + 1, 0, 12)).toISOString().slice(0, 10); };
 const ag = (n) => (Number(n || 0) / 100).toLocaleString('he-IL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -160,9 +160,15 @@ function nextRun(date, months, day) {
   const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
   return new Date(Date.UTC(y, m, Math.min(Number(day || 1), last), 12)).toISOString().slice(0, 10);
 }
+let _recurringBusy = false;
 async function runRecurring(db, D, smtpSend, baseUrl, asOf = today()) {
   const out = { created: 0, sent: 0, errors: [] };
-  for (const r of db.prepare(`SELECT * FROM recurring_docs WHERE active = 1 AND next_date <= ? AND (end_date IS NULL OR end_date = '' OR next_date <= end_date)`).all(asOf)) {
+  if (_recurringBusy) { out.errors.push('הפקה חוזרת כבר רצה כרגע'); return out; }
+  _recurringBusy = true;
+  try {
+  for (const r0 of db.prepare(`SELECT id FROM recurring_docs WHERE active = 1 AND next_date <= ? AND (end_date IS NULL OR end_date = '' OR next_date <= end_date)`).all(asOf)) {
+    // קוראים שוב את השורה ממש לפני ההפקה — כדי לא להפיק פעמיים אותו חודש
+    const r = db.prepare(`SELECT * FROM recurring_docs WHERE id = ? AND active = 1 AND next_date <= ?`).get(r0.id, asOf); if (!r) continue;
     try {
       const c = db.prepare('SELECT * FROM contacts WHERE id = ?').get(r.contact_id);
       if (!c) throw new Error('הלקוח נמחק');
@@ -181,6 +187,7 @@ async function runRecurring(db, D, smtpSend, baseUrl, asOf = today()) {
       }
     } catch (e) { db.prepare('UPDATE recurring_docs SET last_error = ? WHERE id = ?').run(e.message, r.id); out.errors.push(e.message); }
   }
+  } finally { _recurringBusy = false; }
   return out;
 }
 
@@ -225,12 +232,20 @@ function convertProposal(db, D, cid, id, kind = 'sale_invoice') {
 }
 
 // ---------- 7. תשלומים לספקים ----------
+// ניכוי במקור מספק: לפי השיעור באישור שלו, על החלק היחסי שלפני מע"מ ממה שנשאר לשלם
+function supplierWht(doc, contact, onDate = today()) {
+  const open = doc.total - doc.paid_amount; if (open <= 0 || !contact || contact.wht_rate == null || contact.wht_rate === '') return { wht: 0, rate: null, valid: null };
+  const valid = !contact.wht_valid_until || contact.wht_valid_until >= onDate;
+  const beforeVat = doc.total ? open * (doc.net / doc.total) : open;
+  return { wht: Math.round(beforeVat * Number(contact.wht_rate) / 100), rate: Number(contact.wht_rate), valid };
+}
 function supplierPayments(db, cid, until) {
-  return db.prepare(`SELECT d.id, d.number, d.date, d.due_date, d.contact_id, d.contact_name, d.total, d.paid_amount, d.pay_scheduled,
-      c.payment_terms, c.bank_code, c.bank_branch, c.bank_account
+  return db.prepare(`SELECT d.id, d.number, d.date, d.due_date, d.contact_id, d.contact_name, d.total, d.net, d.paid_amount, d.pay_scheduled,
+      c.payment_terms, c.bank_code, c.bank_branch, c.bank_account, c.wht_rate, c.wht_valid_until
     FROM documents d LEFT JOIN contacts c ON c.id = d.contact_id
     WHERE d.company_id = ? AND d.kind = 'purchase_invoice' AND d.status = 'open' ORDER BY COALESCE(d.due_date, d.date)`).all(cid)
-    .map(r => ({ ...r, due: r.due_date || dueFromTerms(r.date, r.payment_terms) || r.date, open: r.total - r.paid_amount }))
+    .map(r => { const w = supplierWht(r, r); const open = r.total - r.paid_amount;
+      return { ...r, due: r.due_date || dueFromTerms(r.date, r.payment_terms) || r.date, open, wht: w.wht, wht_valid: w.valid, pay: open - w.wht }; })
     .filter(r => !until || r.due <= until);
 }
 function paymentsFile(db, cid, ids) {
@@ -239,11 +254,11 @@ function paymentsFile(db, cid, ids) {
   const missing = rows.filter(r => !r.bank_account).map(r => r.contact_name);
   const XLSX = require('xlsx');
   const data = [['שם המוטב', 'קוד בנק', 'סניף', 'מספר חשבון', 'סכום', 'אסמכתא / פרטים']].concat(
-    rows.map(r => [r.contact_name, r.bank_code || '', r.bank_branch || '', r.bank_account || '', Number((r.open / 100).toFixed(2)), `חשבונית ${r.number || ''}`]));
+    rows.map(r => [r.contact_name, r.bank_code || '', r.bank_branch || '', r.bank_account || '', Number((r.pay / 100).toFixed(2)), `חשבונית ${r.number || ''}${r.wht ? ` (נוכה במקור ${(r.wht / 100).toFixed(2)})` : ''}`]));
   const wb = XLSX.utils.book_new(); const ws = XLSX.utils.aoa_to_sheet(data); ws['!dir'] = 'rtl'; XLSX.utils.book_append_sheet(wb, ws, 'העברות');
   const stamp = today();
   db.prepare(`UPDATE documents SET pay_scheduled = ? WHERE company_id = ? AND id IN (${ids.map(() => '?').join(',') || 'NULL'})`).run(stamp, cid, ...ids);
-  return { buffer: XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), name: `payments-${stamp}.xlsx`, count: rows.length, total: rows.reduce((s, r) => s + r.open, 0), missing, company: co.name };
+  return { buffer: XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), name: `payments-${stamp}.xlsx`, count: rows.length, total: rows.reduce((s, r) => s + r.pay, 0), missing, company: co.name };
 }
 
 // ---------- 8. חבילה חודשית לרואה החשבון ----------
@@ -281,5 +296,5 @@ async function runCpaAuto(db, X, FILES, smtpSendAttach, asOf = today()) {
   return { sent };
 }
 
-module.exports = { ensure, dueFromTerms, fillDueDate, shareToken, companySettings, saveCompanySettings, docForShare, shareHtml, sendText, runReminders,
+module.exports = { supplierWht, ensure, dueFromTerms, fillDueDate, shareToken, companySettings, saveCompanySettings, docForShare, shareHtml, sendText, runReminders,
   nextRun, runRecurring, saveProposal, convertProposal, computeProposal, supplierPayments, paymentsFile, cpaPackage, runCpaAuto, LABEL, today, addDays };

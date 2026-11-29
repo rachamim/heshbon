@@ -4,7 +4,7 @@ const R = require('./related');
 const S = require('./savings');
 const taxparams = require('./taxparams');
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date()); // תאריך לפי שעון ישראל
 const fmt = (ag) => (ag / 100).toLocaleString('he-IL', { maximumFractionDigits: 0 });
 
 // תמונת מצב עובדתית של כל החברות — מה שהמודל מקבל, ושום דבר מעבר לזה
