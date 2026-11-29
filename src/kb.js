@@ -12,9 +12,13 @@ function ensure(db) {
       hash TEXT, status TEXT DEFAULT 'new', error TEXT, chunks INTEGER DEFAULT 0, fetched_at TEXT, added_by TEXT, created_at TEXT DEFAULT (datetime('now')));
     CREATE TABLE IF NOT EXISTS kb_chunks (id INTEGER PRIMARY KEY, doc_id INTEGER NOT NULL REFERENCES kb_docs(id) ON DELETE CASCADE, ord INTEGER, ref TEXT, heading TEXT, text TEXT NOT NULL, url TEXT);
     CREATE INDEX IF NOT EXISTS ix_kb_chunks_doc ON kb_chunks(doc_id);
-    CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(title, heading, body, tokenize = 'unicode61 remove_diacritics 2');
     CREATE TABLE IF NOT EXISTS kb_questions (id INTEGER PRIMARY KEY, user_name TEXT, question TEXT, answer TEXT, sources TEXT, ok INTEGER, at TEXT DEFAULT (datetime('now')));
   `);
+  for (const c of ['sec_title TEXT', 'chapter TEXT']) { try { db.exec(`ALTER TABLE kb_chunks ADD COLUMN ${c}`); } catch { } }
+  // אינדקס v2: כותרת הסעיף לבד (משקל גבוה), הפרק לבד (משקל נמוך) — אחרת כל סעיפי הפרק "תואמים" לכותרת הפרק
+  const cols = db.prepare(`SELECT name FROM pragma_table_info('kb_fts')`).all().map(r => r.name);
+  if (cols.length && !cols.includes('chapter')) { db.exec('DROP TABLE kb_fts'); db.exec(`UPDATE kb_docs SET hash = NULL, chunks = 0, status = 'new'`); }
+  db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(title, heading, chapter, body, tokenize = 'unicode61 remove_diacritics 2')`);
 }
 
 // נרמול לחיפוש: בלי ניקוד, בלי גרשיים (מע"מ = מע״מ = מעמ), אותיות סופיות כרגילות לא נדרש (unicode61 משאיר אותן)
@@ -72,7 +76,8 @@ function splitSections(wikitext, pageTitle) {
     const url = `${WS}/wiki/${encodeURIComponent(pageTitle.replace(/ /g, '_'))}#${encodeURIComponent(anchor.replace(/ /g, '_'))}`;
     // סעיף ארוך (כמו "הגדרות") — מחלקים לחלקים, כדי שהחיפוש יצביע על החלק הנכון
     const parts = text.length > CHUNK * 1.5 ? chunkText(text, '').map(c => c.text) : [text];
-    parts.forEach((t, j) => out.push({ ref: anchor, heading: parts.length > 1 ? `${heading} · חלק ${j + 1}` : heading, text: t, url }));
+    const secTitle = k.title ? cleanWiki(k.title) : '';
+    parts.forEach((t, j) => out.push({ ref: anchor, heading: parts.length > 1 ? `${heading} · חלק ${j + 1}` : heading, sec_title: `${anchor} ${secTitle}`, chapter, text: t, url }));
   }
   return out;
 }
@@ -135,9 +140,9 @@ function writeChunks(db, docId, title, chunks, hash) {
   try {
     for (const r of db.prepare('SELECT id FROM kb_chunks WHERE doc_id = ?').all(docId)) db.prepare('DELETE FROM kb_fts WHERE rowid = ?').run(r.id);
     db.prepare('DELETE FROM kb_chunks WHERE doc_id = ?').run(docId);
-    const ins = db.prepare('INSERT INTO kb_chunks(doc_id, ord, ref, heading, text, url) VALUES (?,?,?,?,?,?)');
-    const fts = db.prepare('INSERT INTO kb_fts(rowid, title, heading, body) VALUES (?,?,?,?)');
-    chunks.forEach((c, i) => { const id = Number(ins.run(docId, i, c.ref || null, c.heading || null, c.text, c.url || null).lastInsertRowid); fts.run(id, norm(title), norm(c.heading), norm(c.text)); });
+    const ins = db.prepare('INSERT INTO kb_chunks(doc_id, ord, ref, heading, sec_title, chapter, text, url) VALUES (?,?,?,?,?,?,?,?)');
+    const fts = db.prepare('INSERT INTO kb_fts(rowid, title, heading, chapter, body) VALUES (?,?,?,?,?)');
+    chunks.forEach((c, i) => { const id = Number(ins.run(docId, i, c.ref || null, c.heading || null, c.sec_title || null, c.chapter || null, c.text, c.url || null).lastInsertRowid); fts.run(id, norm(title), norm(c.sec_title ?? c.heading), norm(c.chapter || ''), norm(c.text)); });
     db.prepare(`UPDATE kb_docs SET status = 'ok', error = NULL, chunks = ?, hash = ?, fetched_at = datetime('now') WHERE id = ?`).run(chunks.length, hash, docId);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
@@ -215,28 +220,48 @@ function variants(tok) {
   const v = new Set([tok]);
   if (tok.length >= 4 && PREF1.includes(tok[0])) v.add(tok.slice(1));
   if (tok.length >= 5 && PREF2.includes(tok.slice(0, 2))) v.add(tok.slice(2));
-  if (tok.length >= 5 && /(ים|ות)$/.test(tok)) v.add(tok.slice(0, -2));
+  for (const x of [...v]) {
+    if (x.length >= 5 && /(ים|ות)$/.test(x)) v.add(x.slice(0, -2));
+    if (x.length >= 4 && /ה$/.test(x)) v.add(x.slice(0, -1)); // חברה/חברות, הוצאה/הוצאות
+  }
   return [...v].filter(x => x.length >= 2);
 }
 function ftsQuery(text) {
   const toks = [...new Set(norm(text).split(/[^א-תa-zA-Z0-9]+/).filter(t => t && !STOP.has(t) && (t.length > 1 || /\d/.test(t))))];
-  return toks.map(t => `(${variants(t).map(v => /^\d+$/.test(v) ? `"${v}"` : `"${v}"*`).join(' OR ')})`).join(' OR ');
+  const terms = toks.map(t => `(${variants(t).map(v => /^\d+$/.test(v) ? `"${v}"` : `"${v}"*`).join(' OR ')})`);
+  // צמדי מילים כביטוי ("עוסק פטור", "מס תשומות") — מחזקים סעיף שבו הן מופיעות יחד
+  const words = norm(text).split(/[^\u05D0-\u05EAa-zA-Z0-9]+/).filter(t => t && !STOP.has(t));
+  for (let i = 0; i + 1 < words.length; i++) if (words[i].length > 1 && words[i + 1].length > 1) terms.push(`"${words[i]} ${words[i + 1]}"`);
+  return terms.join(' OR ');
 }
 function search(db, text, limit = 10) {
   ensure(db);
   const q = ftsQuery(text); if (!q) return [];
-  return db.prepare(`SELECT c.id, c.doc_id, d.title, d.area, c.ref, c.heading, c.text, COALESCE(c.url, d.url) AS url, bm25(kb_fts, 4.0, 2.5, 1.0) AS score
+  return db.prepare(`SELECT c.id, c.doc_id, d.title, d.area, c.ref, c.heading, c.text, COALESCE(c.url, d.url) AS url, bm25(kb_fts, 3.0, 5.0, 0.3, 1.0) AS score
     FROM kb_fts JOIN kb_chunks c ON c.id = kb_fts.rowid JOIN kb_docs d ON d.id = c.doc_id WHERE kb_fts MATCH ? ORDER BY score LIMIT ?`).all(q, limit);
 }
 
 // מדידה קבועה של החיפוש (בלי מודל): האם המקור/הסעיף הנכון בתוצאות
-function evalSearch(db, k = 8) {
-  const rows = SRC.EVAL.map(e => {
-    const res = search(db, e.q, k);
-    const pos = res.findIndex(r => r.title === e.doc && (!e.sec.length || e.sec.includes(String(r.ref || '').replace('סעיף ', ''))));
-    return { q: e.q, expected: `${e.doc}${e.sec.length ? ' ס\' ' + e.sec.join('/') : ''}`, hit: pos >= 0, rank: pos >= 0 ? pos + 1 : null, top: res.slice(0, 3).map(r => `${r.title} · ${r.ref}`) };
-  });
-  return { k, hits: rows.filter(r => r.hit).length, total: rows.length, rows };
+const sameTitle = (a, b) => norm(a).replace(/[יו]/g, '') === norm(b).replace(/[יו]/g, ''); // מסוימות = מסויימות
+async function keywords(AI, question) {
+  if (!AI || !AI.enabled()) return '';
+  try { return await AI.ask(`שאלת מס בעברית: "${question}"\nכתוב בשורה אחת 6–12 מונחים בעברית כפי שהם מופיעים בחקיקת המס בישראל (פקודת מס הכנסה, חוק מע"מ, תקנות), שיעזרו למצוא את הסעיפים הרלוונטיים. מילים בלבד, מופרדות ברווח, בלי הסברים.`, 120); } catch { return ''; }
+}
+// החיפוש כפי שהוא רץ בתשובה: השאלה עצמה + השאלה עם מונחי החוק מהמודל, ממוזגים
+function retrieve(db, question, kw, k) {
+  const seen = new Map();
+  for (const r of [...search(db, question, k + 4), ...(kw ? search(db, `${question} ${kw}`, k + 4) : [])]) if (!seen.has(r.id) || seen.get(r.id).score > r.score) seen.set(r.id, r);
+  return [...seen.values()].sort((a, b) => a.score - b.score).slice(0, k);
+}
+async function evalSearch(db, k = 8, AI = null) {
+  const rows = [];
+  for (const e of SRC.EVAL) {
+    const kw = AI ? await keywords(AI, e.q) : '';
+    const res = AI ? retrieve(db, e.q, kw, k) : search(db, e.q, k);
+    const pos = res.findIndex(r => sameTitle(r.title, e.doc) && (!e.sec.length || e.sec.includes(String(r.ref || '').replace('סעיף ', ''))));
+    rows.push({ q: e.q, expected: `${e.doc}${e.sec.length ? ' ס\' ' + e.sec.join('/') : ''}`, hit: pos >= 0, rank: pos >= 0 ? pos + 1 : null, top: res.slice(0, 3).map(r => `${r.title} · ${r.ref}`), kw: kw || undefined });
+  }
+  return { k, mode: AI ? 'עם מונחי חוק מהמודל' : 'חיפוש בלבד', hits: rows.filter(r => r.hit).length, top3: rows.filter(r => r.rank && r.rank <= 3).length, total: rows.length, rows };
 }
 
 // ---------- תשובה ----------
@@ -246,11 +271,8 @@ async function ask(db, AI, question, { user } = {}) {
   if (question.length < 4) throw Object.assign(new Error('כתבו שאלה'), { status: 400 });
   if (!AI.enabled()) throw Object.assign(new Error('צריך מפתח AI בשרת כדי לענות על שאלות'), { status: 400 });
   // 1. מילות חיפוש משפטיות (שאלה בשפה חופשית → המונחים שבחוק)
-  let kw = '';
-  try { kw = await AI.ask(`שאלת מס בעברית: "${question}"\nכתוב בשורה אחת 6–12 מונחים בעברית כפי שהם מופיעים בחקיקת המס בישראל (פקודת מס הכנסה, חוק מע"מ, תקנות), שיעזרו למצוא את הסעיפים הרלוונטיים. מילים בלבד, מופרדות ברווח, בלי הסברים.`, 120); } catch { }
-  const seen = new Map();
-  for (const r of [...search(db, question, 12), ...search(db, `${question} ${kw}`, 12)]) if (!seen.has(r.id) || seen.get(r.id).score > r.score) seen.set(r.id, r);
-  const hits = [...seen.values()].sort((a, b) => a.score - b.score).slice(0, 8);
+  const kw = await keywords(AI, question);
+  const hits = retrieve(db, question, kw, 8);
   if (!hits.length) {
     const a = 'לא מצאתי במאגר מקור שעונה על השאלה. נסו לנסח אחרת, או לבדוק עם רואה החשבון.';
     db.prepare('INSERT INTO kb_questions(user_name, question, answer, sources, ok) VALUES (?,?,?,?,0)').run(user || null, question, a, '[]');

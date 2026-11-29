@@ -1049,7 +1049,7 @@ function createApp(db) {
   }));
   app.delete('/api/kb/docs/:id', h((req) => { adminOnly(req); KB.removeDoc(db, Number(req.params.id)); return { ok: true }; }));
   app.post('/api/kb/refresh', h((req) => { adminOnly(req); KB.refreshAll(db).catch(() => { }); return { started: true }; }));
-  app.get('/api/kb/eval', h((req) => { adminOnly(req); return KB.evalSearch(db, Number(req.query.k) || 8); }));
+  app.get('/api/kb/eval', h(async (req) => { adminOnly(req); return KB.evalSearch(db, Number(req.query.k) || 8, req.query.kw === '1' ? AI : null); }));
 
   // גיבוי מחוץ לשרת (Google Drive)
   app.get('/api/offsite', h((req) => { adminOnly(req); return { ...OS.status(db), available: !!OA.enabled().google }; }));
