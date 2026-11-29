@@ -142,23 +142,47 @@ async function render() {
 }
 
 function renderLogin(app) {
-  const setup = state.needsSetup;
+  const setup = state.needsSetup; const qs = new URLSearchParams(location.search);
+  if (!setup && qs.get('reset')) return renderReset(app, qs.get('reset'));
+  if (!setup && qs.get('recover')) return renderRecover(app, qs.get('recover'));
   app.innerHTML = `<div class="login"><div class="card">
     <img class="mark login-mark" src="/kolmus-mark.png" alt=""><h1>קולמוס חשבונות</h1>
     <p class="muted">${setup ? 'כניסה ראשונה: צור את משתמש המנהל.' : 'כניסה למערכת'}</p>
     <form id="lf" class="grid">${setup ? '<input name="name" placeholder="השם שלך" required>' : ''}
     <input name="username" placeholder="שם משתמש" autocomplete="username" dir="ltr" ${setup ? 'required' : ''} autofocus>
     <input type="password" name="password" placeholder="סיסמה" autocomplete="current-password" required minlength="${setup ? (state.cloud ? 10 : 6) : 1}">
-    ${setup ? '<input type="password" name="password2" placeholder="שוב את הסיסמה" required>' : ''}
-    <button class="primary big">${setup ? 'קבע סיסמה והיכנס' : 'כניסה'}</button></form></div></div>`;
+    ${setup ? '<input type="password" name="password2" placeholder="שוב את הסיסמה" required><input type="email" name="email" placeholder="המייל שלך (לאיפוס סיסמה אם תשכח)" dir="ltr">' : ''}
+    <button class="primary big">${setup ? 'קבע סיסמה והיכנס' : 'כניסה'}</button></form>
+    ${setup ? '' : '<p style="margin-top:12px"><a href="#" id="forgot">שכחתי סיסמה</a></p><div id="fgbox" hidden><form id="fg" class="grid"><input name="who" placeholder="שם משתמש או מייל" dir="ltr" required><button class="big">שלח לי קישור לאיפוס</button></form><p class="small muted">אם אין לך מייל רשום — מנהל המערכת יכול לקבוע לך סיסמה חדשה ב"הגדרות ← משתמשים".</p></div>'}</div></div>`;
+  if (!setup) {
+    $('#forgot').onclick = (ev) => { ev.preventDefault(); $('#fgbox').hidden = false; $('#fg [name=who]').value = $('#lf [name=username]').value; $('#fg [name=who]').focus(); };
+    $('#fg').onsubmit = async (ev) => { ev.preventDefault(); try { const r = await post('/api/forgot', { who: ev.target.who.value }); $('#fgbox').innerHTML = `<div class="alert info">${e(r.message)}</div>`; } catch (ex) { fail(ex); } };
+  }
   $('#lf').onsubmit = async (ev) => {
     ev.preventDefault(); const d = formData(ev.target);
     try {
-      if (setup) { if (d.password !== d.password2) return toast('הסיסמאות לא זהות', true); await post('/api/setup', { name: d.name, username: d.username, password: d.password, key: new URLSearchParams(location.search).get('key') || '' }); }
+      if (setup) { if (d.password !== d.password2) return toast('הסיסמאות לא זהות', true); await post('/api/setup', { name: d.name, username: d.username, password: d.password, email: d.email, key: new URLSearchParams(location.search).get('key') || '' }); }
       else await post('/api/login', { username: d.username, password: d.password });
       await boot();
     } catch (ex) { fail(ex); }
   };
+}
+
+function renderReset(app, token) {
+  app.innerHTML = `<div class="login"><div class="card"><img class="mark login-mark" src="/kolmus-mark.png" alt=""><h1>סיסמה חדשה</h1>
+    <form id="rf" class="grid"><input type="password" name="password" placeholder="סיסמה חדשה" required minlength="${state.cloud ? 10 : 6}" autocomplete="new-password"><input type="password" name="password2" placeholder="שוב את הסיסמה" required>
+    <button class="primary big">קבע סיסמה והיכנס</button></form></div></div>`;
+  $('#rf').onsubmit = async (ev) => { ev.preventDefault(); const d = formData(ev.target); if (d.password !== d.password2) return toast('הסיסמאות לא זהות', true);
+    try { await post('/api/reset', { token, password: d.password }); history.replaceState(null, '', '/'); toast('הסיסמה עודכנה'); await boot(); } catch (ex) { fail(ex); } };
+}
+async function renderRecover(app, key) {
+  let admins = []; try { admins = await api('/api/admins?key=' + encodeURIComponent(key)); } catch { }
+  app.innerHTML = `<div class="login"><div class="card"><img class="mark login-mark" src="/kolmus-mark.png" alt=""><h1>שחזור כניסת מנהל</h1>
+    ${admins.length ? `<form id="rc" class="grid"><select name="username">${admins.map(a => `<option value="${e(a.username)}">${e(a.name)} (${e(a.username)})</option>`).join('')}</select>
+    <input type="password" name="password" placeholder="סיסמה חדשה" required minlength="${state.cloud ? 10 : 6}" autocomplete="new-password"><input type="password" name="password2" placeholder="שוב את הסיסמה" required>
+    <button class="primary big">קבע סיסמה והיכנס</button></form>` : '<p>קישור השחזור לא תקף.</p>'}</div></div>`;
+  if ($('#rc')) $('#rc').onsubmit = async (ev) => { ev.preventDefault(); const d = formData(ev.target); if (d.password !== d.password2) return toast('הסיסמאות לא זהות', true);
+    try { await post('/api/recover', { key, username: d.username, password: d.password }); history.replaceState(null, '', '/'); toast('הסיסמה עודכנה'); await boot(); } catch (ex) { fail(ex); } };
 }
 
 async function boot() {
@@ -229,7 +253,8 @@ async function pageDashboard(el) {
   state._overdue = (await api('/api/deadlines?months=12')).filter(x => x.overdue).length;
   if (!d.companies.length) return pageWelcome(el);
   const ob = await onboardingCard();
-  el.innerHTML = `<h1>לוח בקרה</h1>${ob}
+  const noMail = state.user && !state.user.email ? `<div class="alert info row" id="mymail">🔑 כדי שתוכל לאפס סיסמה אם תשכח — רשום את המייל שלך: <input type="email" id="mymailv" dir="ltr" placeholder="name@gmail.com" style="max-width:260px"><button class="small primary" id="mymails">שמור</button></div>` : '';
+  el.innerHTML = `<h1>לוח בקרה</h1>${noMail}${ob}
     ${d.deadlines.length ? `<div class="card"><h2>⏰ דיווחים קרובים ובאיחור</h2>${deadlineTable(d.deadlines.slice(0, 12))}<div class="small" style="margin-top:8px"><a href="#/todo">לכל המועדים ←</a></div></div>` : `<div class="alert ok">אין דיווחים פתוחים בשלושת השבועות הקרובים.</div>`}
     <div class="grid c2">${d.companies.map(c => `<div class="card company-card">
       <div class="row between"><h2><a data-go="${c.id}" data-r="">${e(c.name)}</a></h2><span class="muted small">${e(c.vat_id || '')}</span></div>
@@ -247,6 +272,7 @@ async function pageDashboard(el) {
       ${c.entity_type !== 'nonprofit' && !c.advance_rate && c.profit > 0 ? `<div class="alert bad" style="margin:10px 0 0">החברה ברווח אבל שיעור המקדמות הוא 0%. מצטבר חוב מס. <a data-go="${c.id}" data-r="settings">עדכן שיעור</a></div>` : ''}
     </div>`).join('')}</div>`;
   bindOnboardingCard(el);
+  if ($('#mymails', el)) $('#mymails', el).onclick = async () => { try { await put('/api/me/email', { email: $('#mymailv', el).value }); state.user.email = $('#mymailv', el).value; $('#mymail', el).remove(); toast('נשמר'); } catch (ex) { fail(ex); } };
   $$('[data-go]', el).forEach(a => a.onclick = async () => { state.cid = Number(a.dataset.go); localStorage.setItem('cid', state.cid); await loadAccounts(); location.hash = '#/' + a.dataset.r; render(); });
   bindDeadlineButtons(el);
 }
@@ -256,7 +282,7 @@ function deadlineTable(list) {
   return `<div class="table-wrap"><table><tr><th>מועד</th><th>חברה</th><th>מה</th><th>תקופה</th><th>סכום</th><th>מצב</th><th></th></tr>
     ${list.map(d => `<tr><td>${fmtDate(d.due_date)}</td><td>${e(d.company)}</td><td>${e(d.kind_label)}</td><td>${e(d.period_label)}</td>
       <td>${d.amount != null ? money(d.amount) : ''}${d.late && d.late.cost ? `<div class="small" style="color:#b91c1c">ריבית איחור משוערת: ${money(d.late.cost)} (${d.late.days} ימים) · עוד ${money(d.late.perMonth)} כל חודש</div>` : ''}</td>
-      <td>${d.status === 'paid' ? '<span class="pill ok">שולם</span>' : d.status === 'filed' ? '<span class="pill info">דווח</span>' : d.overdue ? `<span class="pill bad">באיחור ${-d.days_left} ימים</span>` : `<span class="pill warn">עוד ${d.days_left} ימים</span>`}</td>
+      <td>${d.status === 'paid' ? '<span class="pill ok">שולם</span>' : d.status === 'filed' ? '<span class="pill info">דווח</span>' : d.overdue ? `<span class="pill bad">באיחור ${-d.days_left} ימים</span>` : d.days_left == null ? '<span class="pill">ללא מועד</span>' : `<span class="pill warn">${d.days_left === 0 ? 'היום' : `עוד ${d.days_left} ימים`}</span>`}</td>
       <td class="row">${d.kind === 'reminder' ? `<button class="small" data-rem="${d.reminder_id}">בוצע</button>` :
         d.status !== 'paid' ? `${['vat', 'advance'].includes(d.kind) && d.status === 'open' ? `<button class="small" data-open-vat="${d.company_id}" data-period="${d.period}">פתח דוח</button>` : ''}
         ${d.status === 'open' && d.kind === 'withholding' ? `<button class="small" data-open-pay="${d.company_id}" data-period="${d.period}">פתח שכר</button>` : ''}
@@ -1045,12 +1071,13 @@ async function pageSettings(el) {
     const users = await api('/api/users');
     st.innerHTML = `<div class="card"><div class="row between"><h2>משתמשים</h2><button class="primary" id="addu">+ משתמש חדש</button></div>
       <p class="muted small">לכל אדם כניסה משלו. כל פעולה נרשמת ביומן עם שם מי שעשה אותה. "מנהל" יכול גם להוסיף משתמשים ולשנות הגדרות.</p>
-      <table><tr><th>שם</th><th>שם משתמש</th><th>הרשאה</th><th>כניסה אחרונה</th><th>מצב</th><th></th></tr>
-      ${users.map(u => `<tr><td>${e(u.name)}</td><td dir="ltr">${e(u.username)}</td><td>${u.role === 'admin' ? 'מנהל' : 'משתמש'}</td><td class="small">${e(u.last_login || '—')}</td><td>${u.active ? 'פעיל' : '<span class="muted">חסום</span>'}</td>
+      <table><tr><th>שם</th><th>שם משתמש</th><th>מייל</th><th>הרשאה</th><th>כניסה אחרונה</th><th>מצב</th><th></th></tr>
+      ${users.map(u => `<tr><td>${e(u.name)}</td><td dir="ltr">${e(u.username)}</td><td dir="ltr" class="small">${u.email ? e(u.email) : '<span class="muted">—</span>'}</td><td>${u.role === 'admin' ? 'מנהל' : 'משתמש'}</td><td class="small">${e(u.last_login || '—')}</td><td>${u.active ? 'פעיל' : '<span class="muted">חסום</span>'}</td>
         <td><button class="small" data-ured="${u.id}">ערוך</button></td></tr>`).join('')}</table></div>`;
     const umodal = (u) => modal(u ? 'עריכת משתמש' : 'משתמש חדש', `<form id="uf" class="form">
         <label class="f">שם<input name="name" required value="${e(u && u.name)}"></label>
         <label class="f">שם משתמש (באנגלית)<input name="username" dir="ltr" required value="${e(u && u.username)}" ${u ? 'disabled' : ''}></label>
+        <label class="f">מייל (לאיפוס סיסמה)<input name="email" type="email" dir="ltr" value="${e(u && u.email)}"></label>
         <label class="f">הרשאה<select name="role"><option value="user">משתמש</option><option value="admin" ${u && u.role === 'admin' ? 'selected' : ''}>מנהל</option></select></label>
         <label class="f">${u ? 'סיסמה חדשה (ריק = בלי שינוי)' : 'סיסמה ראשונית'}<input name="password" type="password" ${u ? '' : 'required'} minlength="${state.cloud ? 10 : 6}"></label>
         ${u ? `<label class="chk"><input type="checkbox" name="active" ${u.active ? 'checked' : ''}> פעיל</label>` : ''}
@@ -1058,7 +1085,7 @@ async function pageSettings(el) {
         <div class="actions"><button class="primary" id="usave">שמור</button><button data-close>ביטול</button></div>`, { onOpen: (m, close) => {
       $('#usave', m).onclick = async () => {
         const f = $('#uf', m); if (!f.reportValidity()) return; const d = formData(f);
-        try { if (u) await put(`/api/users/${u.id}`, { name: d.name, role: d.role, password: d.password || undefined, active: !!d.active }); else await post('/api/users', d); close(); toast('נשמר'); render(); } catch (ex) { fail(ex); }
+        try { if (u) await put(`/api/users/${u.id}`, { name: d.name, role: d.role, email: d.email, password: d.password || undefined, active: !!d.active }); else await post('/api/users', d); close(); toast('נשמר'); render(); } catch (ex) { fail(ex); }
       };
     } });
     $('#addu').onclick = () => umodal();
@@ -1498,7 +1525,7 @@ async function pageReportsCenter(el) {
     <p class="muted">כל דיווח מוכן כאן: המספרים לפי השדות בטופס המקוון, קבצים להעלאה וקישור ישיר. מגישים באתר, וחוזרים לסמן "הוגש".</p>
     ${r.items.length ? r.items.map(it => `<div class="card">
       <div class="row between"><h2 style="margin:0">${e(it.kind_label)} ${e(it.period_label)} · ${e(it.company)}</h2>
-        <div class="row">${ST[it.status] || ''} <span class="${it.overdue ? 'neg' : 'muted'}">עד ${fmtDate(it.due_date)}${it.overdue ? ' — באיחור!' : it.days_left != null ? ` (עוד ${it.days_left} ימים)` : ''}</span></div></div>
+        <div class="row">${ST[it.status] || ''} <span class="${it.overdue ? 'neg' : 'muted'}">${it.due_date ? 'עד ' + fmtDate(it.due_date) : 'ללא מועד'}${it.overdue ? ' — באיחור!' : it.days_left != null ? ` (עוד ${it.days_left} ימים)` : ''}</span></div></div>
       ${it.warnings.map(w => `<div class="alert warn small">${e(w)}</div>`).join('')}
       ${it.fields.length ? `<table style="max-width:620px;margin-top:8px">${it.fields.map(([l, ag, txt]) => `<tr><td>${e(l)}</td><td class="num"><b>${txt != null ? e(txt) : money(ag, { plain: true }) + ' ₪'}</b></td><td>${txt == null ? copyBtn(num(ag)) : ''}</td></tr>`).join('')}</table>` : ''}
       <div class="row" style="margin-top:10px;flex-wrap:wrap">

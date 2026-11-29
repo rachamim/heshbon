@@ -60,7 +60,7 @@ function createApp(db) {
   function setSid(res, t) { res.setHeader('Set-Cookie', `sid=${t}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${60 * 60 * 24 * 365}${CLOUD ? '; Secure' : ''}`); }
   const minLen = CLOUD ? 10 : 6;
   const hasUsers = () => !!db.prepare('SELECT 1 FROM users LIMIT 1').get();
-  const pub = (u) => u && ({ id: u.id, name: u.name, username: u.username, role: u.role, must_change: !!u.must_change });
+  const pub = (u) => u && ({ id: u.id, name: u.name, username: u.username, role: u.role, must_change: !!u.must_change, email: u.email || null });
 
   // קישור צפייה ללקוח (בלי כניסה) — מסמך ממוחשב / הצעת מחיר עם אישור
   // מרכז לקוחות: התקנות לקוחות מדווחות לכאן (מוגן בסוד משותף HUB_TOKEN)
@@ -93,7 +93,7 @@ function createApp(db) {
     const pw = String(req.body.password || '');
     if (pw.length < minLen) return res.status(400).json({ error: `סיסמה של ${minLen} תווים לפחות` });
     const salt = crypto.randomBytes(16).toString('hex');
-    const r = db.prepare(`INSERT INTO users(name, username, pw_salt, pw_hash, role) VALUES (?,?,?,?,'admin')`).run(String(req.body.name || 'מנהל'), String(req.body.username || 'admin').trim().toLowerCase(), salt, hash(pw, salt));
+    const r = db.prepare(`INSERT INTO users(name, username, pw_salt, pw_hash, role, email) VALUES (?,?,?,?,'admin',?)`).run(String(req.body.name || 'מנהל'), String(req.body.username || 'admin').trim().toLowerCase(), salt, hash(pw, salt), String(req.body.email || '').trim() || null);
     startSession(res, Number(r.lastInsertRowid)); res.json({ ok: true });
   });
   const attempts = new Map();
@@ -107,6 +107,49 @@ function createApp(db) {
     attempts.delete(ip); db.prepare(`UPDATE users SET last_login = datetime('now') WHERE id = ?`).run(u.id);
     startSession(res, u.id); res.json({ ok: true, user: pub(u) });
   });
+  // ---------- שכחתי סיסמה ----------
+  // קישור חד-פעמי לשעה, נשלח למייל של המשתמש. התשובה זהה תמיד — לא מגלים אם משתמש קיים.
+  const resetTries = new Map();
+  app.post('/api/forgot', async (req, res) => {
+    const ip = req.ip; const a = resetTries.get(ip) || { n: 0, t: Date.now() };
+    if (a.n >= 5 && Date.now() - a.t < 60 * 60000) return res.status(429).json({ error: 'יותר מדי בקשות. נסה שוב בעוד שעה.' });
+    resetTries.set(ip, { n: a.n + 1, t: a.n === 0 ? Date.now() : a.t });
+    const q = String(req.body.who || '').trim().toLowerCase();
+    const msg = { ok: true, message: 'אם יש משתמש עם הפרטים האלה ומייל רשום אצלו — נשלח אליו קישור לאיפוס. הקישור תקף לשעה.' };
+    const u = q && db.prepare('SELECT * FROM users WHERE active = 1 AND (username = ? OR lower(email) = ?)').get(q, q);
+    if (!u || !u.email) return res.json(msg);
+    const t = crypto.randomBytes(24).toString('hex');
+    db.prepare(`INSERT INTO password_resets(token_hash, user_id, expires_at) VALUES (?, ?, datetime('now', '+1 hour'))`).run(crypto.createHash('sha256').update(t).digest('hex'), u.id);
+    const base = `${req.headers['x-forwarded-proto'] || req.protocol}://${req.headers['x-forwarded-host'] || req.get('host')}`;
+    try { await smtpSend(u.email, 'איפוס סיסמה — קולמוס חשבונות', `שלום ${u.name},\n\nלקביעת סיסמה חדשה (שם המשתמש שלך: ${u.username}):\n${base}/?reset=${t}\n\nהקישור תקף לשעה ולשימוש אחד. אם לא ביקשת — אפשר להתעלם.`); } catch { }
+    DB.audit(db, null, 'user.forgot', { username: u.username }); res.json(msg);
+  });
+  app.post('/api/reset', (req, res) => {
+    const t = String(req.body.token || ''); const pw = String(req.body.password || '');
+    if (pw.length < minLen) return res.status(400).json({ error: `סיסמה של ${minLen} תווים לפחות` });
+    const r = db.prepare(`SELECT * FROM password_resets WHERE token_hash = ? AND used = 0 AND expires_at > datetime('now')`).get(crypto.createHash('sha256').update(t).digest('hex'));
+    if (!r) return res.status(400).json({ error: 'הקישור לא תקף או שפג תוקפו. בקש קישור חדש.' });
+    const salt = crypto.randomBytes(16).toString('hex');
+    db.prepare('UPDATE users SET pw_salt = ?, pw_hash = ?, must_change = 0 WHERE id = ?').run(salt, hash(pw, salt), r.user_id);
+    db.prepare('UPDATE password_resets SET used = 1 WHERE user_id = ?').run(r.user_id);
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(r.user_id);
+    DB.audit(db, null, 'user.reset', { user_id: r.user_id }); startSession(res, r.user_id); res.json({ ok: true });
+  });
+  // שחזור של הבעלים בענן: עם מפתח ההתקנה (SETUP_KEY) קובעים סיסמה חדשה למנהל — לבעל ההתקנה בלבד
+  app.post('/api/recover', (req, res) => {
+    const ip = req.ip; const a = attempts.get(ip) || { n: 0, t: Date.now() };
+    if (a.n >= 8 && Date.now() - a.t < 15 * 60000) return res.status(429).json({ error: 'יותר מדי ניסיונות. נסה שוב בעוד רבע שעה.' });
+    const k = String(req.body.key || ''), sk = process.env.SETUP_KEY || '';
+    if (!CLOUD || !sk || k.length !== sk.length || !crypto.timingSafeEqual(Buffer.from(k), Buffer.from(sk))) { attempts.set(ip, { n: a.n + 1, t: a.n === 0 ? Date.now() : a.t }); return res.status(403).json({ error: 'מפתח השחזור שגוי' }); }
+    const pw = String(req.body.password || ''); if (pw.length < minLen) return res.status(400).json({ error: `סיסמה של ${minLen} תווים לפחות` });
+    const u = db.prepare(`SELECT * FROM users WHERE active = 1 AND role = 'admin' AND username = ?`).get(String(req.body.username || '').trim().toLowerCase());
+    if (!u) return res.status(404).json({ error: 'אין מנהל עם שם המשתמש הזה' });
+    const salt = crypto.randomBytes(16).toString('hex');
+    db.prepare('UPDATE users SET pw_salt = ?, pw_hash = ?, must_change = 0 WHERE id = ?').run(salt, hash(pw, salt), u.id);
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+    DB.audit(db, null, 'user.recover', { username: u.username }); startSession(res, u.id); res.json({ ok: true });
+  });
+  app.get('/api/admins', (req, res) => { const k = String(req.query.key || ''), sk = process.env.SETUP_KEY || ''; if (!CLOUD || !sk || k.length !== sk.length || !crypto.timingSafeEqual(Buffer.from(k), Buffer.from(sk))) return res.status(403).json({ error: 'אין הרשאה' }); res.json(db.prepare(`SELECT username, name FROM users WHERE active = 1 AND role = 'admin'`).all()); });
   app.post('/api/logout', (req, res) => { const t = cookieToken(req); if (t) db.prepare('DELETE FROM sessions WHERE token = ?').run(t); res.setHeader('Set-Cookie', 'sid=; Path=/; Max-Age=0'); res.json({ ok: true }); });
   app.post('/api/password', (req, res) => {
     const u = userOf(req); if (!u) return res.status(401).json({ error: 'נדרשת כניסה' });
@@ -138,13 +181,15 @@ function createApp(db) {
   };
 
   // ---------- משתמשים ----------
-  app.get('/api/users', h((req) => { adminOnly(req); return db.prepare('SELECT id, name, username, role, active, last_login, created_at FROM users ORDER BY id').all(); }));
+  app.get('/api/users', h((req) => { adminOnly(req); return db.prepare('SELECT id, name, username, email, role, active, last_login, created_at FROM users ORDER BY id').all(); }));
+  // כל משתמש יכול לעדכן את המייל שלו (לאיפוס סיסמה)
+  app.put('/api/me/email', h((req) => { const em = String(req.body.email || '').trim(); if (em && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) throw L.httpErr(400, 'מייל לא תקין'); db.prepare('UPDATE users SET email = ? WHERE id = ?').run(em || null, req.user.id); return { ok: true }; }));
   app.post('/api/users', h((req) => {
     adminOnly(req); const b = req.body; const pw = String(b.password || '');
     if (!b.name || !b.username) throw L.httpErr(400, 'חסר שם או שם משתמש');
     if (pw.length < minLen) throw L.httpErr(400, `סיסמה של ${minLen} תווים לפחות`);
     const salt = crypto.randomBytes(16).toString('hex');
-    try { db.prepare(`INSERT INTO users(name, username, pw_salt, pw_hash, role, must_change) VALUES (?,?,?,?,?,1)`).run(b.name, String(b.username).trim().toLowerCase(), salt, hash(pw, salt), b.role === 'admin' ? 'admin' : 'user'); }
+    try { db.prepare(`INSERT INTO users(name, username, pw_salt, pw_hash, role, must_change, email) VALUES (?,?,?,?,?,1,?)`).run(b.name, String(b.username).trim().toLowerCase(), salt, hash(pw, salt), b.role === 'admin' ? 'admin' : 'user', String(b.email || '').trim() || null); }
     catch (e) { throw L.httpErr(400, 'שם המשתמש כבר קיים'); }
     DB.audit(db, null, 'user.create', { username: b.username }); return { ok: true };
   }));
@@ -153,7 +198,7 @@ function createApp(db) {
     const b = req.body;
     if (u.id === req.user.id && (b.active === false || b.role === 'user')) throw L.httpErr(400, 'אי אפשר להוריד הרשאות לעצמך');
     if (b.password) { const salt = crypto.randomBytes(16).toString('hex'); if (String(b.password).length < minLen) throw L.httpErr(400, `סיסמה של ${minLen} תווים לפחות`); db.prepare('UPDATE users SET pw_salt = ?, pw_hash = ?, must_change = 1 WHERE id = ?').run(salt, hash(String(b.password), salt), u.id); db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id); }
-    db.prepare('UPDATE users SET name = ?, role = ?, active = ? WHERE id = ?').run(b.name || u.name, b.role || u.role, b.active === undefined ? u.active : (b.active ? 1 : 0), u.id);
+    db.prepare('UPDATE users SET name = ?, role = ?, active = ?, email = ? WHERE id = ?').run(b.name || u.name, b.role || u.role, b.active === undefined ? u.active : (b.active ? 1 : 0), b.email === undefined ? u.email : (String(b.email).trim() || null), u.id);
     if (b.active === false) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
     DB.audit(db, null, 'user.update', { username: u.username }); return { ok: true };
   }));
