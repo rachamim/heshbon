@@ -73,7 +73,10 @@ async function ask(prompt, maxTokens = 600) {
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw L.httpErr(502, `שגיאה: ${(j.error && j.error.message) || r.status}`);
-  return (j.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
+  const text = (j.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
+  // תשובה בלי טקסט — מדווחים למה (למשל max_tokens נגמר על חשיבה), במקום להחזיר ריק בשקט
+  if (!text.trim()) throw L.httpErr(502, `המודל החזיר תשובה בלי טקסט (stop_reason=${j.stop_reason}; תוכן: ${(j.content || []).map(c => c.type).join(',') || 'אין'}; max_tokens=${maxTokens})`);
+  return text;
 }
 
 // שאלה עם מסמך מצורף (PDF/תמונה) — למכתבים מרשויות

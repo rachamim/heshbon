@@ -246,7 +246,7 @@ const sameTitle = (a, b) => norm(a).replace(/[יו]/g, '') === norm(b).replace(/
 let lastKwError = null;
 async function keywords(AI, question) {
   if (!AI || !AI.enabled()) return '';
-  try { lastKwError = null; return await AI.ask(`שאלת מס בעברית: "${question}"\nכתוב בשורה אחת 6–12 מונחים בעברית כפי שהם מופיעים בחקיקת המס בישראל (פקודת מס הכנסה, חוק מע"מ, תקנות), שיעזרו למצוא את הסעיפים הרלוונטיים. מילים בלבד, מופרדות ברווח, בלי הסברים.`, 120); } catch (e) { lastKwError = e.message; console.error('kb keywords:', e.message); return ''; }
+  try { lastKwError = null; return await AI.ask(`שאלת מס בעברית: "${question}"\nכתוב בשורה אחת 6–12 מונחים בעברית כפי שהם מופיעים בחקיקת המס בישראל (פקודת מס הכנסה, חוק מע"מ, תקנות), שיעזרו למצוא את הסעיפים הרלוונטיים. מילים בלבד, מופרדות ברווח, בלי הסברים.`, 1000); } catch (e) { lastKwError = e.message; console.error('kb keywords:', e.message); return ''; }
 }
 // החיפוש כפי שהוא רץ בתשובה: השאלה עצמה + השאלה עם מונחי החוק מהמודל, ממוזגים
 function retrieve(db, question, kw, k) {
