@@ -93,8 +93,11 @@ test('חשבוניות ישראל: סירוב נרשם עם הסבר בעברי�
 test('חשבוניות ישראל: טוקן שפג מתחדש לבד; ניתוק', async () => {
   const { db, cid } = setup(); const calls = fakeITA();
   await connect(db, cid);
-  const s = JSON.parse(db.prepare(`SELECT value FROM settings WHERE key = ?`).get(`ita_${cid}`).value);
-  s.exp = 0; db.prepare(`UPDATE settings SET value = ? WHERE key = ?`).run(JSON.stringify(s), `ita_${cid}`);
+  const SEC = require('../src/secure');
+  const raw = db.prepare(`SELECT value FROM settings WHERE key = ?`).get(`ita_${cid}`).value;
+  assert.ok(SEC.isEnc(raw) && !raw.includes('RT2') && !raw.includes('AT-'), 'ההרשאה שמורה מוצפנת');
+  const s = SEC.decJson(raw);
+  s.exp = 0; db.prepare(`UPDATE settings SET value = ? WHERE key = ?`).run(SEC.encJson(s), `ita_${cid}`);
   const r = sale(db, cid);
   assert.ok((await ITA.request(db, r.id)).allocation);
   assert.ok(calls.some(c => /oauth2\/token/.test(c.url) && /grant_type=refresh_token/.test(c.body)), 'חידוש עם refresh_token');

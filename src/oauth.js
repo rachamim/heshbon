@@ -73,9 +73,9 @@ async function callback(db, provider, { code, state, error }) {
   const cur = db.prepare(`SELECT * FROM connections WHERE type = 'imap' AND json_extract(config, '$.user') = ?`).get(email);
   const base = cur ? JSON.parse(cur.config || '{}') : { folder: 'INBOX', since, company_id: st.company_id };
   const cfg = { ...base, provider: p.mail, host: p.imap, port: 993, user: email, pass: undefined, oauth: { provider, refresh_token: t.refresh_token } };
-  let id;
-  if (cur) { db.prepare('UPDATE connections SET config = ?, active = 1 WHERE id = ?').run(JSON.stringify(cfg), cur.id); id = cur.id; }
-  else id = Number(db.prepare(`INSERT INTO connections(type, name, config) VALUES ('imap', ?, ?)`).run(email, JSON.stringify(cfg)).lastInsertRowid);
+  let id; const sealed = JSON.stringify(require('./secure').sealCfg(cfg));
+  if (cur) { db.prepare('UPDATE connections SET config = ?, active = 1 WHERE id = ?').run(sealed, cur.id); id = cur.id; }
+  else id = Number(db.prepare(`INSERT INTO connections(type, name, config) VALUES ('imap', ?, ?)`).run(email, sealed).lastInsertRowid);
   cache.set(id, { token: t.access_token, exp: Date.now() + (Number(t.expires_in || 3000) - 120) * 1000 });
   return { id, email };
 }
@@ -89,7 +89,7 @@ async function accessToken(connId, oauth) {
   // מיקרוסופט מחליפה את ההרשאה הקבועה בכל חידוש — שומרים את החדשה
   if (t.refresh_token && t.refresh_token !== oauth.refresh_token && DB) {
     const row = DB.prepare('SELECT config FROM connections WHERE id = ?').get(connId);
-    if (row) { const cfg = JSON.parse(row.config || '{}'); cfg.oauth = { ...cfg.oauth, refresh_token: t.refresh_token }; DB.prepare('UPDATE connections SET config = ? WHERE id = ?').run(JSON.stringify(cfg), connId); }
+    if (row) { const cfg = JSON.parse(row.config || '{}'); cfg.oauth = { ...cfg.oauth, refresh_token: t.refresh_token }; DB.prepare('UPDATE connections SET config = ? WHERE id = ?').run(JSON.stringify(require('./secure').sealCfg(cfg)), connId); }
   }
   return t.access_token;
 }

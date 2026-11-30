@@ -13,8 +13,9 @@ const MAX_BYTES_RUN = 300 * 1024 * 1024;
 const API = 'https://www.googleapis.com/drive/v3/files';
 const UP = 'https://www.googleapis.com/upload/drive/v3/files';
 
-const get = (db) => { try { return JSON.parse((db.prepare(`SELECT value FROM settings WHERE key = 'offsite'`).get() || {}).value || 'null'); } catch { return null; } };
-const save = (db, v) => db.prepare(`INSERT INTO settings(key, value) VALUES ('offsite', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(JSON.stringify(v));
+const SEC = require('./secure');
+const get = (db) => SEC.decJson((db.prepare(`SELECT value FROM settings WHERE key = 'offsite'`).get() || {}).value);
+const save = (db, v) => db.prepare(`INSERT INTO settings(key, value) VALUES ('offsite', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(SEC.encJson(v));
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date());
 
 function ensure(db) {

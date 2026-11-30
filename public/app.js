@@ -145,6 +145,7 @@ async function render() {
   const app = $('#app');
   const _r = location.hash.split('?')[0]; if (_r !== _lastRoute) { const first = _lastRoute === null; _lastRoute = _r; const t = $('#toast'); if (t) t.querySelectorAll('div.err').forEach(x => x.remove()); if (!first) { const mr = $('#modal-root'); if (mr) mr.innerHTML = ''; } }
   if (!state.authed) return renderLogin(app);
+  if (state.user && state.user.mfa && state.user.mfa !== 'ok') return renderMfa(app);
   if (state.user && state.user.must_change) return renderChangePw(app);
   const route = (location.hash.slice(2) || '').split('?')[0];
   const [title, fn] = ROUTES[route] || ROUTES[''];
@@ -194,6 +195,48 @@ function renderLogin(app) {
       else await post('/api/login', { username: d.username, password: d.password });
       await boot();
     } catch (ex) { fail(ex); }
+  };
+}
+
+// ---------- אימות דו-שלבי: קוד מאפליקציה בטלפון ----------
+async function renderMfa(app) {
+  const logoutLink = '<p style="margin-top:12px"><a href="#" id="mfaout">יציאה</a></p>';
+  const bindOut = () => { const a = $('#mfaout'); if (a) a.onclick = async (ev) => { ev.preventDefault(); await post('/api/logout'); state.authed = false; render(); }; };
+  if (state.user.mfa === 'verify') {
+    app.innerHTML = `<div class="login"><div class="card"><img class="mark login-mark" src="/kolmus-mark.png" alt=""><h1>קוד אימות</h1>
+      <p class="muted">פותחים את אפליקציית הקודים בטלפון (Google Authenticator) ומקלידים את 6 הספרות שמופיעות ליד "קולמוס חשבונות".</p>
+      <form id="mv" class="grid"><input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" dir="ltr" required autofocus style="font-size:1.4em;text-align:center;letter-spacing:.2em">
+      <button class="primary big">כניסה</button></form>
+      <p class="small muted">אין טלפון? אפשר להקליד אחד מקודי הגיבוי שקיבלת (בצורה xxxxx-xxxxx). אין גם קודי גיבוי — מנהל המערכת מאפס לך ב"הגדרות ← משתמשים".</p>${logoutLink}</div></div>`;
+    bindOut();
+    $('#mv').onsubmit = async (ev) => { ev.preventDefault(); try { const r = await post('/api/mfa/verify', { code: ev.target.code.value }); if (r.recovery_left != null) toast(`נכנסת עם קוד גיבוי. נשארו ${r.recovery_left} קודים.`); await boot(); } catch (ex) { fail(ex); ev.target.code.value = ''; } };
+    return;
+  }
+  app.innerHTML = `<div class="login"><div class="card"><img class="mark login-mark" src="/kolmus-mark.png" alt=""><h1>אימות דו-שלבי</h1><p class="muted">טוען…</p></div></div>`;
+  let st; try { st = await post('/api/mfa/setup', {}); } catch (ex) { fail(ex); return; }
+  app.innerHTML = `<div class="login"><div class="card" style="max-width:460px"><img class="mark login-mark" src="/kolmus-mark.png" alt=""><h1>אימות דו-שלבי — פעם אחת</h1>
+    <p>כדי להגן על הספרים, הכניסה לתוכנה היא עם סיסמה <b>וגם</b> קוד מהטלפון.</p>
+    <ol class="small" style="text-align:right;line-height:1.8">
+      <li>מתקינים בטלפון את <b>Google Authenticator</b> (חינם, באפליקציות של אנדרואיד ואייפון).</li>
+      <li>באפליקציה לוחצים <b>+</b> ← "סריקת קוד QR" ומצלמים את הריבוע:</li></ol>
+    <div style="text-align:center"><img src="${st.qr}" alt="קוד QR" width="200" height="200"></div>
+    <p class="small muted" style="text-align:center">לא מצליח לסרוק? באפליקציה בוחרים "הזנת מפתח" ומקלידים:<br><b dir="ltr" style="font-family:monospace">${e(st.secret)}</b></p>
+    <ol class="small" start="3" style="text-align:right"><li>מקלידים כאן את 6 הספרות שמופיעות באפליקציה:</li></ol>
+    <form id="mc" class="grid"><input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" dir="ltr" required style="font-size:1.4em;text-align:center;letter-spacing:.2em">
+    <button class="primary big">אישור</button></form>${logoutLink}</div></div>`;
+  bindOut();
+  $('#mc').onsubmit = async (ev) => {
+    ev.preventDefault();
+    try {
+      const r = await post('/api/mfa/confirm', { code: ev.target.code.value });
+      app.innerHTML = `<div class="login"><div class="card" style="max-width:460px"><h1>✔ מחובר</h1>
+        <p><b>קודי גיבוי</b> — לשימוש אם הטלפון אבד. כל קוד עובד פעם אחת. כדאי לצלם או להדפיס ולשמור במקום בטוח:</p>
+        <div dir="ltr" style="font-family:monospace;font-size:1.1em;columns:2;background:#f5f7fa;padding:12px;border-radius:8px">${r.recovery.map(c => `<div>${e(c)}</div>`).join('')}</div>
+        <div class="row" style="margin-top:12px"><button id="mcp">📋 העתק</button><button id="mpr">🖨 הדפס</button><button class="primary" id="mgo">שמרתי — המשך</button></div></div></div>`;
+      $('#mcp').onclick = () => { navigator.clipboard?.writeText(r.recovery.join('\n')); toast('הועתק'); };
+      $('#mpr').onclick = () => window.print();
+      $('#mgo').onclick = () => boot();
+    } catch (ex) { fail(ex); ev.target.code.value = ''; }
   };
 }
 
@@ -257,6 +300,7 @@ function bindNav() {
 async function boot() {
   const s = await api('/api/session');
   state.authed = s.authed; state.needsSetup = s.needsSetup; state.cloud = s.cloud; state.user = s.user;
+  if (state.authed && s.user && s.user.mfa && s.user.mfa !== 'ok') return render();
   if (state.authed) {
     await loadCompanies(); await loadAccounts();
     try { state.features = await api('/api/features'); } catch { state.features = {}; }
@@ -1329,9 +1373,13 @@ async function pageSettings(el) {
     const users = await api('/api/users');
     st.innerHTML = `<div class="card"><div class="row between"><h2>משתמשים</h2><button class="primary" id="addu">+ משתמש חדש</button></div>
       <p class="muted small">לכל אדם כניסה משלו. כל פעולה נרשמת ביומן עם שם מי שעשה אותה. "מנהל" יכול גם להוסיף משתמשים ולשנות הגדרות.</p>
-      <table><tr><th>שם</th><th>שם משתמש</th><th>מייל</th><th>הרשאה</th><th>חברות</th><th>כניסה אחרונה</th><th>מצב</th><th></th></tr>
-      ${users.map(u => `<tr><td>${e(u.name)}</td><td dir="ltr">${e(u.username)}</td><td dir="ltr" class="small">${u.email ? e(u.email) : '<span class="muted">—</span>'}</td><td>${u.role === 'admin' ? 'מנהל' : 'משתמש'}</td><td class="small">${u.role === 'admin' || !u.company_ids ? 'כולן' : u.company_ids.map(id => e((state.companies.find(c => c.id === id) || {}).name || '')).join(', ')}</td><td class="small">${e(u.last_login || '—')}</td><td>${u.active ? 'פעיל' : '<span class="muted">חסום</span>'}</td>
-        <td><button class="small" data-ured="${u.id}">ערוך</button></td></tr>`).join('')}</table></div>`;
+      <table><tr><th>שם</th><th>שם משתמש</th><th>מייל</th><th>הרשאה</th><th>חברות</th><th>כניסה אחרונה</th><th>קוד בטלפון</th><th>מצב</th><th></th></tr>
+      ${users.map(u => `<tr><td>${e(u.name)}</td><td dir="ltr">${e(u.username)}</td><td dir="ltr" class="small">${u.email ? e(u.email) : '<span class="muted">—</span>'}</td><td>${u.role === 'admin' ? 'מנהל' : 'משתמש'}</td><td class="small">${u.role === 'admin' || !u.company_ids ? 'כולן' : u.company_ids.map(id => e((state.companies.find(c => c.id === id) || {}).name || '')).join(', ')}</td><td class="small">${e(u.last_login || '—')}</td><td>${u.totp_on ? '<span class="ok">✓ מחובר</span>' : '<span class="muted">יחובר בכניסה הבאה</span>'}</td><td>${u.active ? 'פעיל' : '<span class="muted">חסום</span>'}</td>
+        <td><button class="small" data-ured="${u.id}">ערוך</button>${u.totp_on ? ` <button class="small" data-umfa="${u.id}" title="למשל: הטלפון אבד">אפס קוד</button>` : ''}</td></tr>`).join('')}</table>
+      <p class="small muted">הכניסה היא עם סיסמה וגם קוד מאפליקציה בטלפון (אימות דו-שלבי). מי שהטלפון שלו אבד — "אפס קוד", ובכניסה הבאה הוא מחבר אפליקציה מחדש.</p></div>
+      <div class="card"><details id="alog"><summary><b>יומן כניסות</b> <span class="muted small">(נשמר 13 חודשים, מוצפן)</span></summary><div id="alogb" class="small muted">טוען…</div></details></div>`;
+    $('#alog').ontoggle = async () => { if (!$('#alog').open) return; const r = await api('/api/auth-log').catch(() => []); const ev = { login: 'כניסה בסיסמה', 'mfa.verify': 'קוד מהטלפון', 'mfa.setup': 'חיבור אפליקציה', 'mfa.recovery': 'קוד גיבוי', 'mfa.reset_by_admin': 'איפוס קוד ע״י מנהל', reset: 'איפוס סיסמה במייל', recover: 'שחזור מנהל', password: 'החלפת סיסמה' };
+      $('#alogb').innerHTML = `<div class="table-wrap"><table><tr><th>מתי</th><th>משתמש</th><th>פעולה</th><th>הצליח</th><th>כתובת</th></tr>${r.map(x => `<tr><td>${e(x.at)}</td><td dir="ltr">${e(x.username || '')}</td><td>${e(ev[x.event] || x.event)}</td><td>${x.ok ? '<span class="ok">✓</span>' : '<span class="neg">✗</span>'}</td><td dir="ltr">${e(x.ip || '')}</td></tr>`).join('')}</table></div>`; };
     const umodal = (u) => modal(u ? 'עריכת משתמש' : 'משתמש חדש', `<form id="uf" class="form">
         <label class="f">שם<input name="name" required value="${e(u && u.name)}"></label>
         <label class="f">שם משתמש (באנגלית)<input name="username" dir="ltr" required value="${e(u && u.username)}" ${u ? 'disabled' : ''}></label>
@@ -1351,6 +1399,7 @@ async function pageSettings(el) {
       };
     } });
     $('#addu').onclick = () => umodal();
+    $$('[data-umfa]', st).forEach(b => b.onclick = async () => { if (!confirm('לאפס את הקוד בטלפון של המשתמש? בכניסה הבאה הוא יחבר אפליקציה מחדש.')) return; try { await post(`/api/users/${b.dataset.umfa}/mfa-reset`, {}); toast('אופס'); render(); } catch (ex) { fail(ex); } });
     $$('[data-ured]', st).forEach(b => b.onclick = () => umodal(users.find(u => u.id == b.dataset.ured)));
   } else {
     const [log, off] = await Promise.all([api('/api/audit'), api('/api/offsite')]);

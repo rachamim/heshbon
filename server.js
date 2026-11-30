@@ -48,19 +48,37 @@ function createApp(db) {
   const getSetting = (k) => (db.prepare('SELECT value FROM settings WHERE key = ?').get(k) || {}).value;
   const setSetting = (k, v) => db.prepare('INSERT INTO settings(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, v);
   const hash = (pw, salt) => crypto.scryptSync(pw, salt, 64).toString('hex');
+  // ---------- אבטחה: הצפנת סודות, אימות דו-שלבי, יומן כניסות (נספח אבטחת המידע של רשות המסים) ----------
+  const SEC = require('./src/secure'); SEC.init(path.dirname(path.resolve(process.env.DB_FILE || path.join(__dirname, 'data', 'heshbon.db'))));
+  for (const c of ['totp_secret TEXT', 'totp_pending TEXT', 'totp_on INTEGER DEFAULT 0', 'recovery TEXT']) { try { db.exec(`ALTER TABLE users ADD COLUMN ${c}`); } catch { } }
+  try { db.exec('ALTER TABLE sessions ADD COLUMN mfa INTEGER DEFAULT 0'); } catch { }
+  try { db.exec('ALTER TABLE sessions ADD COLUMN tries INTEGER DEFAULT 0'); } catch { }
+  db.exec(`CREATE TABLE IF NOT EXISTS auth_log (id INTEGER PRIMARY KEY, at TEXT DEFAULT (datetime('now')), user_id INTEGER, username TEXT, event TEXT, ok INTEGER, detail TEXT)`);
+  // מזהי כניסה נשמרים כ-hash; שורות ישנות (לפני השינוי) מומרות פעם אחת
+  for (const r of db.prepare(`SELECT token FROM sessions WHERE length(token) != 64`).all()) db.prepare('UPDATE sessions SET token = ?, mfa = 0 WHERE token = ?').run(SEC.sha256(r.token), r.token);
+  // סודות שנשמרו לפני ההצפנה — מוצפנים עכשיו
+  for (const c of db.prepare('SELECT id, config FROM connections').all()) { try { const o = JSON.parse(c.config || '{}'); const sealed = JSON.stringify(SEC.sealCfg(o)); if (sealed !== c.config) db.prepare('UPDATE connections SET config = ? WHERE id = ?').run(sealed, c.id); } catch { } }
+  for (const r of db.prepare(`SELECT key, value FROM settings WHERE key = 'anthropic_api_key' OR key = 'offsite' OR key LIKE 'ita\_%' ESCAPE '\\'`).all()) if (r.value && !SEC.isEnc(r.value)) db.prepare('UPDATE settings SET value = ? WHERE key = ?').run(SEC.enc(r.value), r.key);
+  const MFA = CLOUD && process.env.REQUIRE_2FA !== '0';
+  // יומן כניסות: ה-IP והדפדפן מוצפנים; נשמר 13 חודשים
+  const authLog = (req, u, event, ok, extra = {}) => { try { db.prepare('INSERT INTO auth_log(user_id, username, event, ok, detail) VALUES (?,?,?,?,?)').run(u?.id || null, u?.username || extra.username || null, event, ok ? 1 : 0, SEC.enc(JSON.stringify({ ip: req.ip, ua: String(req.headers['user-agent'] || '').slice(0, 200), ...extra }))); } catch { } };
+  setInterval(() => { try { db.prepare(`DELETE FROM auth_log WHERE at < datetime('now', '-13 months')`).run(); } catch { } }, 24 * 3600e3);
   const cookieToken = (req) => (String(req.headers.cookie || '').match(/(?:^|;\s*)sid=([a-f0-9]+)/) || [])[1];
-  const userOf = (req) => { const t = cookieToken(req); return t && db.prepare(`SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND u.active = 1`).get(t); };
+  const sessionOf = (req) => { const t = cookieToken(req); return t && db.prepare(`SELECT s.mfa AS s_mfa, s.tries AS s_tries, s.token AS s_token, u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND u.active = 1`).get(SEC.sha256(t)); };
+  const userOf = sessionOf;
   const isAuthed = (req) => !!userOf(req);
-  const startSession = (res, userId) => {
+  const startSession = (res, userId, mfa = false) => {
     const t = crypto.randomBytes(24).toString('hex');
-    db.prepare('INSERT INTO sessions(token, user_id) VALUES (?,?)').run(t, userId);
+    db.prepare('INSERT INTO sessions(token, user_id, mfa) VALUES (?,?,?)').run(SEC.sha256(t), userId, mfa ? 1 : 0);
     setSid(res, t);
   };
+  // מצב האימות הדו-שלבי של הכניסה הנוכחית: ok / verify (יש אפליקציה — צריך קוד) / setup (צריך לחבר אפליקציה)
+  const mfaState = (u) => !u ? null : (!MFA || u.s_mfa ? 'ok' : (u.totp_on ? 'verify' : 'setup'));
   // נשארים מחוברים עד שלוחצים "יציאה": העוגייה לשנה, ומתחדשת בכל פתיחה של התוכנה
   function setSid(res, t) { res.setHeader('Set-Cookie', `sid=${t}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${60 * 60 * 24 * 365}${CLOUD ? '; Secure' : ''}`); }
   const minLen = CLOUD ? 10 : 6;
   const hasUsers = () => !!db.prepare('SELECT 1 FROM users LIMIT 1').get();
-  const pub = (u) => u && ({ id: u.id, name: u.name, username: u.username, role: u.role, must_change: !!u.must_change, email: u.email || null });
+  const pub = (u) => u && ({ id: u.id, name: u.name, username: u.username, role: u.role, must_change: !!u.must_change, email: u.email || null, mfa: mfaState(u), totp_on: !!u.totp_on });
 
   // קישור צפייה ללקוח (בלי כניסה) — מסמך ממוחשב / הצעת מחיר עם אישור
   // מרכז לקוחות: התקנות לקוחות מדווחות לכאן (מוגן בסוד משותף HUB_TOKEN)
@@ -137,9 +155,10 @@ function createApp(db) {
     const username = String(req.body.username || 'admin').trim().toLowerCase() || 'admin';
     const u = db.prepare('SELECT * FROM users WHERE username = ? AND active = 1').get(username);
     const ok = u && crypto.timingSafeEqual(Buffer.from(hash(String(req.body.password || ''), u.pw_salt), 'hex'), Buffer.from(u.pw_hash, 'hex'));
-    if (!ok) { attempts.set(ip, { n: a.n + 1, t: a.n === 0 ? Date.now() : a.t }); return res.status(401).json({ error: 'שם משתמש או סיסמה שגויים' }); }
+    if (!ok) { attempts.set(ip, { n: a.n + 1, t: a.n === 0 ? Date.now() : a.t }); authLog(req, u, 'login', false, { username }); return res.status(401).json({ error: 'שם משתמש או סיסמה שגויים' }); }
     attempts.delete(ip); db.prepare(`UPDATE users SET last_login = datetime('now') WHERE id = ?`).run(u.id);
-    startSession(res, u.id); res.json({ ok: true, user: pub(u) });
+    authLog(req, u, 'login', true);
+    startSession(res, u.id, false); res.json({ ok: true, user: pub({ ...u, s_mfa: 0 }) });
   });
   // ---------- שכחתי סיסמה ----------
   // קישור חד-פעמי לשעה, נשלח למייל של המשתמש. התשובה זהה תמיד — לא מגלים אם משתמש קיים.
@@ -167,7 +186,7 @@ function createApp(db) {
     db.prepare('UPDATE users SET pw_salt = ?, pw_hash = ?, must_change = 0 WHERE id = ?').run(salt, hash(pw, salt), r.user_id);
     db.prepare('UPDATE password_resets SET used = 1 WHERE user_id = ?').run(r.user_id);
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(r.user_id);
-    DB.audit(db, null, 'user.reset', { user_id: r.user_id }); startSession(res, r.user_id); res.json({ ok: true });
+    DB.audit(db, null, 'user.reset', { user_id: r.user_id }); authLog(req, { id: r.user_id }, 'reset', true); startSession(res, r.user_id, false); res.json({ ok: true });
   });
   // שחזור של הבעלים בענן: עם מפתח ההתקנה (SETUP_KEY) קובעים סיסמה חדשה למנהל — לבעל ההתקנה בלבד
   app.post('/api/recover', (req, res) => {
@@ -179,23 +198,60 @@ function createApp(db) {
     const u = db.prepare(`SELECT * FROM users WHERE active = 1 AND role = 'admin' AND username = ?`).get(String(req.body.username || '').trim().toLowerCase());
     if (!u) return res.status(404).json({ error: 'אין מנהל עם שם המשתמש הזה' });
     const salt = crypto.randomBytes(16).toString('hex');
-    db.prepare('UPDATE users SET pw_salt = ?, pw_hash = ?, must_change = 0 WHERE id = ?').run(salt, hash(pw, salt), u.id);
+    // שחזור בעלים במפתח ההתקנה: גם מאפס את האימות הדו-שלבי (טלפון שאבד) — יחובר מחדש בכניסה
+    db.prepare('UPDATE users SET pw_salt = ?, pw_hash = ?, must_change = 0, totp_on = 0, totp_secret = NULL, totp_pending = NULL, recovery = NULL WHERE id = ?').run(salt, hash(pw, salt), u.id);
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
-    DB.audit(db, null, 'user.recover', { username: u.username }); startSession(res, u.id); res.json({ ok: true });
+    DB.audit(db, null, 'user.recover', { username: u.username }); authLog(req, u, 'recover', true); startSession(res, u.id, false); res.json({ ok: true });
   });
   app.get('/api/admins', (req, res) => { const k = String(req.query.key || ''), sk = process.env.SETUP_KEY || ''; if (!CLOUD || !sk || k.length !== sk.length || !crypto.timingSafeEqual(Buffer.from(k), Buffer.from(sk))) return res.status(403).json({ error: 'אין הרשאה' }); res.json(db.prepare(`SELECT username, name FROM users WHERE active = 1 AND role = 'admin'`).all()); });
-  app.post('/api/logout', (req, res) => { const t = cookieToken(req); if (t) db.prepare('DELETE FROM sessions WHERE token = ?').run(t); res.setHeader('Set-Cookie', 'sid=; Path=/; Max-Age=0'); res.json({ ok: true }); });
+  app.post('/api/logout', (req, res) => { const t = cookieToken(req); if (t) db.prepare('DELETE FROM sessions WHERE token = ?').run(SEC.sha256(t)); res.setHeader('Set-Cookie', 'sid=; Path=/; Max-Age=0'); res.json({ ok: true }); });
   app.post('/api/password', (req, res) => {
     const u = userOf(req); if (!u) return res.status(401).json({ error: 'נדרשת כניסה' });
     const pw = String(req.body.password || ''); if (pw.length < minLen) return res.status(400).json({ error: `סיסמה של ${minLen} תווים לפחות` });
     const salt = crypto.randomBytes(16).toString('hex');
     db.prepare('UPDATE users SET pw_salt = ?, pw_hash = ?, must_change = 0 WHERE id = ?').run(salt, hash(pw, salt), u.id);
-    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id); startSession(res, u.id); res.json({ ok: true });
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id); startSession(res, u.id, !!u.s_mfa); authLog(req, u, 'password', true); res.json({ ok: true });
+  });
+  // ---------- אימות דו-שלבי ----------
+  const mfaTries = (u) => { db.prepare('UPDATE sessions SET tries = tries + 1 WHERE token = ?').run(u.s_token); if ((u.s_tries || 0) + 1 >= 8) db.prepare('DELETE FROM sessions WHERE token = ?').run(u.s_token); };
+  app.post('/api/mfa/setup', async (req, res) => {
+    const u = userOf(req); if (!u) return res.status(401).json({ error: 'נדרשת כניסה' });
+    if (u.totp_on && mfaState(u) !== 'ok') return res.status(403).json({ error: 'קודם מקלידים את הקוד מהאפליקציה' });
+    const secret = SEC.newTotpSecret(); db.prepare('UPDATE users SET totp_pending = ? WHERE id = ?').run(SEC.enc(secret), u.id);
+    const url = SEC.otpauth(secret, u.username);
+    const qr = await require('qrcode').toDataURL(url, { margin: 1, width: 220 });
+    res.json({ qr, secret: secret.replace(/(.{4})/g, '$1 ').trim(), url });
+  });
+  app.post('/api/mfa/confirm', (req, res) => {
+    const u = userOf(req); if (!u) return res.status(401).json({ error: 'נדרשת כניסה' });
+    const secret = SEC.dec(u.totp_pending); if (!secret) return res.status(400).json({ error: 'מתחילים מחדש: "חיבור אפליקציה"' });
+    if (!SEC.totpOk(secret, req.body.code)) { mfaTries(u); authLog(req, u, 'mfa.setup', false); return res.status(400).json({ error: 'הקוד לא נכון. בודקים שהשעון בטלפון מעודכן ומקלידים את הקוד שמופיע עכשיו.' }); }
+    const codes = SEC.recoveryCodes();
+    db.prepare('UPDATE users SET totp_secret = ?, totp_pending = NULL, totp_on = 1, recovery = ? WHERE id = ?').run(SEC.enc(secret), JSON.stringify(codes.map(SEC.sha256)), u.id);
+    db.prepare('UPDATE sessions SET mfa = 1, tries = 0 WHERE token = ?').run(u.s_token);
+    db.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(u.id, u.s_token);
+    DB.audit(db, null, 'user.mfa_on', { username: u.username }); authLog(req, u, 'mfa.setup', true);
+    res.json({ ok: true, recovery: codes });
+  });
+  app.post('/api/mfa/verify', (req, res) => {
+    const u = userOf(req); if (!u) return res.status(401).json({ error: 'נדרשת כניסה' });
+    if (!u.totp_on) return res.status(400).json({ error: 'אין אפליקציה מחוברת' });
+    const code = String(req.body.code || '').trim().toLowerCase();
+    let ok = SEC.totpOk(SEC.dec(u.totp_secret), code), usedRecovery = false;
+    if (!ok && /^[0-9a-f]{5}-?[0-9a-f]{5}$/.test(code)) {
+      const list = JSON.parse(u.recovery || '[]'); const h = SEC.sha256(code.replace('-', '').replace(/^(.{5})/, '$1-'));
+      if (list.includes(h)) { ok = usedRecovery = true; db.prepare('UPDATE users SET recovery = ? WHERE id = ?').run(JSON.stringify(list.filter(x => x !== h)), u.id); }
+    }
+    if (!ok) { mfaTries(u); authLog(req, u, 'mfa.verify', false); return res.status(400).json({ error: 'הקוד לא נכון' }); }
+    db.prepare('UPDATE sessions SET mfa = 1, tries = 0 WHERE token = ?').run(u.s_token);
+    authLog(req, u, usedRecovery ? 'mfa.recovery' : 'mfa.verify', true);
+    res.json({ ok: true, recovery_left: usedRecovery ? JSON.parse(db.prepare('SELECT recovery FROM users WHERE id = ?').get(u.id).recovery || '[]').length : undefined });
   });
 
   app.use('/api', (req, res, next) => {
     const u = userOf(req); if (!u) return res.status(401).json({ error: 'נדרשת כניסה' });
     req.user = u;
+    if (mfaState(u) !== 'ok' && !/^\/(session|me|features|whatsnew|mfa\/)/.test(req.path)) return res.status(403).json({ error: 'צריך לאמת כניסה עם הקוד מהאפליקציה', mfa: mfaState(u) });
     if (u.must_change && !/^\/(password|session|me|features|whatsnew)/.test(req.path)) return res.status(403).json({ error: 'צריך להחליף סיסמה לפני שממשיכים' });
     DB.who.run({ id: u.id, name: u.name }, next);
   });
@@ -226,7 +282,9 @@ function createApp(db) {
   };
 
   // ---------- משתמשים ----------
-  app.get('/api/users', h((req) => { adminOnly(req); return db.prepare('SELECT id, name, username, email, role, active, last_login, created_at, company_ids FROM users ORDER BY id').all().map(u => ({ ...u, company_ids: u.company_ids ? JSON.parse(u.company_ids) : null })); }));
+  app.post('/api/users/:id/mfa-reset', h((req) => { adminOnly(req); const u = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id); if (!u) throw L.httpErr(404, 'לא נמצא'); db.prepare('UPDATE users SET totp_on = 0, totp_secret = NULL, totp_pending = NULL, recovery = NULL WHERE id = ?').run(u.id); db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id); DB.audit(db, null, 'user.mfa_reset', { username: u.username }); authLog(req, u, 'mfa.reset_by_admin', true, { by: req.user.username }); return { ok: true }; }));
+  app.get('/api/auth-log', h((req) => { adminOnly(req); return db.prepare('SELECT id, at, username, event, ok, detail FROM auth_log ORDER BY id DESC LIMIT 200').all().map(r => { let d = {}; try { d = JSON.parse(SEC.dec(r.detail)); } catch { } return { ...r, detail: undefined, ip: d.ip, ua: d.ua }; }); }));
+  app.get('/api/users', h((req) => { adminOnly(req); return db.prepare('SELECT id, name, username, email, role, active, last_login, created_at, company_ids, totp_on FROM users ORDER BY id').all().map(u => ({ ...u, company_ids: u.company_ids ? JSON.parse(u.company_ids) : null })); }));
   const cidList = (v) => Array.isArray(v) && v.length ? JSON.stringify(v.map(Number).filter(n => db.prepare('SELECT 1 FROM companies WHERE id = ?').get(n))) : null;
   // כל משתמש יכול לעדכן את המייל שלו (לאיפוס סיסמה)
   app.put('/api/me/email', h((req) => { const em = String(req.body.email || '').trim(); if (em && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) throw L.httpErr(400, 'מייל לא תקין'); db.prepare('UPDATE users SET email = ? WHERE id = ?').run(em || null, req.user.id); return { ok: true }; }));
@@ -414,7 +472,7 @@ function createApp(db) {
   app.put('/api/hub/requests/:id', h((req) => { hubOnly(req); return HUB.updateRequest(db, Number(req.params.id), req.body); }));
   app.put('/api/hub/clients/:id', h((req) => { hubOnly(req); return HUB.updateClient(db, Number(req.params.id), req.body); }));
 
-  AI.setKeyGetter(() => getSetting('anthropic_api_key'));
+  AI.setKeyGetter(() => SEC.dec(getSetting('anthropic_api_key')));
 
   // ---------- תיבת קליטה ----------
   app.get('/api/inbox', h((req) => IN.list(db, { status: req.query.status || 'new', company_id: req.query.company_id ? Number(req.query.company_id) : null })));
@@ -780,7 +838,7 @@ function createApp(db) {
   app.post('/api/oauth/:provider/start', h((req) => { adminOnly(req); return { url: OA.startUrl(req.params.provider, reqBase(req), { user_id: req.user.id, company_id: req.body.company_id || null }) }; }));
   app.post('/api/connections', h((req) => {
     adminOnly(req); const b = req.body; if (!b.type || !b.name) throw L.httpErr(400, 'חסר סוג או שם');
-    const r = db.prepare('INSERT INTO connections(type, name, config) VALUES (?,?,?)').run(b.type, b.name, JSON.stringify(b.config || {}));
+    const r = db.prepare('INSERT INTO connections(type, name, config) VALUES (?,?,?)').run(b.type, b.name, JSON.stringify(SEC.sealCfg(b.config || {})));
     return { id: Number(r.lastInsertRowid) };
   }));
   app.put('/api/connections/:id', h((req) => {
@@ -791,7 +849,7 @@ function createApp(db) {
       if ((req.body.config.host && req.body.config.host !== old.host) || (req.body.config.user && req.body.config.user !== old.user)) throw L.httpErr(400, 'שינית שרת או משתמש — צריך להקליד את הסיסמה מחדש');
       cfg.pass = old.pass;
     }
-    db.prepare('UPDATE connections SET name = ?, config = ?, active = ? WHERE id = ?').run(req.body.name || c.name, JSON.stringify(cfg), req.body.active === undefined ? c.active : (req.body.active ? 1 : 0), c.id);
+    db.prepare('UPDATE connections SET name = ?, config = ?, active = ? WHERE id = ?').run(req.body.name || c.name, JSON.stringify(SEC.sealCfg(cfg)), req.body.active === undefined ? c.active : (req.body.active ? 1 : 0), c.id);
     return { ok: true };
   }));
   app.delete('/api/connections/:id', h((req) => { adminOnly(req); db.prepare('DELETE FROM connections WHERE id = ?').run(req.params.id); return { ok: true }; }));
@@ -810,7 +868,7 @@ function createApp(db) {
     if (process.platform !== 'win32') throw L.httpErr(400, 'זמין רק במחשב Windows');
     const r = FOLD.ensure(db); require('child_process').spawn('explorer.exe', [r], { detached: true, stdio: 'ignore' }).unref(); return { ok: true };
   }));
-  app.put('/api/settings/ai', h((req) => { adminOnly(req); setSetting('anthropic_api_key', String(req.body.key || '').trim()); return { enabled: AI.enabled() }; }));
+  app.put('/api/settings/ai', h((req) => { adminOnly(req); setSetting('anthropic_api_key', SEC.enc(String(req.body.key || '').trim())); return { enabled: AI.enabled() }; }));
 
   // סנכרון אוטומטי כל 10 דקות (רק כשהשרת רץ באמת)
   app.startScheduler = () => {

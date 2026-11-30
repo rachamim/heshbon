@@ -10,7 +10,7 @@ const PRESETS = {
 };
 
 function cfgOf(conn) {
-  const c = JSON.parse(conn.config || '{}');
+  const c = require('./secure').openCfg(JSON.parse(conn.config || '{}'));
   const p = PRESETS[c.provider] || {};
   return { id: conn.id, host: c.host || p.host, port: Number(c.port || p.port || 993), user: c.user, pass: c.pass, oauth: c.oauth || null, folder: c.folder || 'INBOX', since: c.since || null, company_id: c.company_id || null };
 }

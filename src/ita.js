@@ -25,8 +25,10 @@ const TYPE = { sale_invoice: 305, sale_invoice_receipt: 320 };
 const threshold = (date) => require('./documents').allocationThreshold(date);
 
 const key = (cid) => `ita_${cid}`;
-const get = (db, cid) => { try { return JSON.parse((db.prepare('SELECT value FROM settings WHERE key = ?').get(key(cid)) || {}).value || 'null'); } catch { return null; } };
-const save = (db, cid, v) => db.prepare('INSERT INTO settings(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key(cid), JSON.stringify(v));
+// ההרשאות מרשות המסים נשמרות מוצפנות (נספח אבטחת המידע)
+const SEC = require('./secure');
+const get = (db, cid) => SEC.decJson((db.prepare('SELECT value FROM settings WHERE key = ?').get(key(cid)) || {}).value);
+const save = (db, cid, v) => db.prepare('INSERT INTO settings(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key(cid), SEC.encJson(v));
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date());
 const err = (m, status = 400) => Object.assign(new Error(m), { status });
 
