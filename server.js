@@ -310,7 +310,8 @@ function createApp(db) {
 
 
   // ---------- חברות ולוח בקרה ----------
-  app.get('/api/companies', h((req) => db.prepare('SELECT * FROM companies ORDER BY active DESC, name').all().filter(c => canSee(req, c.id))));
+  app.get('/api/companies', h((req) => db.prepare(`SELECT c.*, CASE WHEN c.entity_type = 'household' THEN (SELECT hints FROM parties WHERE id = c.owner_party_id) ELSE (SELECT hints FROM parties WHERE kind = 'company' AND company_id = c.id LIMIT 1) END AS hints
+    FROM companies c ORDER BY c.active DESC, c.name`).all().filter(c => canSee(req, c.id))));
   app.post('/api/companies', h((req) => (adminOnly(req), { id: L.createCompany(db, req.body) })));
   app.put('/api/companies/:cid', h((req) => { adminOnly(req); L.updateCompany(db, cid(req), req.body); return { ok: true }; }));
 

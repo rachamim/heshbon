@@ -135,6 +135,13 @@ function updateCompany(db, id, data) {
   db.prepare(`UPDATE companies SET name=@name, vat_id=@vat_id, deductions_file=@deductions_file, address=@address, phone=@phone,
     email=@email, vat_period=@vat_period, advance_rate=@advance_rate, active=@active, notes=@notes, start_date=@start_date, entity_type=@entity_type WHERE id=@id`).run({ ...m, entity_type: ENTITY_TYPES.includes(m.entity_type) ? m.entity_type : 'company', start_date: m.start_date || null, advance_rate: Number(m.advance_rate || 0), id });
   require('./nonprofit').applyType(db, id);
+  // שמות נוספים לזיהוי הישות במסמכים (גם באנגלית) — נשמרים כמילות זיהוי של הצד הקשור שלה
+  if (data.hints !== undefined) {
+    require('./related').ensureCompanyParties(db);
+    const homeOwner = (db.prepare(`SELECT owner_party_id FROM companies WHERE id = ? AND entity_type = 'household'`).get(id) || {}).owner_party_id;
+    if (homeOwner) db.prepare('UPDATE parties SET hints = ? WHERE id = ?').run(String(data.hints || '').trim() || null, homeOwner);
+    else db.prepare(`UPDATE parties SET hints = ? WHERE kind = 'company' AND company_id = ?`).run(String(data.hints || '').trim() || null, id);
+  }
   audit(db, id, 'company.update', data);
 }
 

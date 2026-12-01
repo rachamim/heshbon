@@ -347,6 +347,7 @@ function companyForm(c = {}) {
     <label class="f">מתחילים לנהל כאן מתאריך<input type="date" name="start_date" value="${e(c.start_date || (c.id ? '' : today().slice(0, 8) + '01'))}"></label>
     <label class="f">טלפון<input name="phone" value="${e(c.phone)}"></label>
     <label class="f full">כתובת<input name="address" value="${e(c.address)}"></label>
+    ${c.id ? `<label class="f full">שמות נוספים לזיהוי במסמכים (מופרדים בפסיק, גם באנגלית)<input name="hints" value="${e(c.hints || '')}" placeholder="למשל: Smarti AAR Ltd, סמארטי"><span class="hint">כך חשבונית שהוצאה על שם באנגלית משויכת לבד לישות הנכונה בתיבת הקליטה.</span></label>` : ''}
     <label class="f">אימייל<input name="email" value="${e(c.email)}"></label>
     ${c.id ? `<label class="chk"><input type="checkbox" name="active" ${c.active ? 'checked' : ''}> חברה פעילה</label>` : ''}
     <label class="f full">הערות<textarea name="notes" rows="2">${e(c.notes)}</textarea></label>

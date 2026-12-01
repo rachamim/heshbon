@@ -136,3 +136,10 @@ test('משק בית: מתחבר לבעל מניות קיים במקום ליצו
   assert.equal(db.prepare(`SELECT COUNT(*) n FROM parties WHERE kind = 'person'`).get().n, 1);
   assert.equal(db.prepare('SELECT p.name FROM companies c JOIN parties p ON p.id = c.owner_party_id WHERE c.id = ?').get(home).name, 'רמי (רחמים) דמרי');
 });
+
+test('קליטה: שם חברה באנגלית לפי מילות הזיהוי שלה', () => {
+  const { db, co } = setup();
+  R.ensureCompanyParties(db);
+  db.prepare(`UPDATE parties SET hints = 'smarti aar ltd, סמארטי' WHERE kind = 'company' AND company_id = ?`).run(co);
+  assert.equal(IN.guessCompany(db, { buyer_name: 'Smarti AAR LTD.' }), co);
+});

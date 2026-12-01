@@ -61,6 +61,13 @@ function guessCompany(db, ex) {
   const companies = db.prepare('SELECT id, name, vat_id FROM companies').all();
   const tid = String(ex.buyer_tax_id || '').replace(/\D/g, '');
   if (tid) { const c = companies.find(c => c.vat_id && c.vat_id.replace(/\D/g, '') === tid); if (c) return c.id; }
+  // שם הקונה לפי מילות הזיהוי של החברה (כולל שם באנגלית, למשל "Smarti AAR Ltd")
+  const bnl = String(ex.buyer_name || '').replace(/["'״׳.,]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (bnl.length >= 4) {
+    const cp = db.prepare(`SELECT p.company_id, p.hints FROM parties p JOIN companies c ON c.id = p.company_id WHERE p.kind = 'company' AND c.active = 1 AND p.hints IS NOT NULL`).all()
+      .filter(p => String(p.hints).split(',').map(h => h.replace(/["'״׳.,]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()).some(h => h.length >= 4 && (bnl.includes(h) || h.includes(bnl))));
+    if (cp.length === 1) return cp[0].company_id;
+  }
   // מסמך על שם אדם (ת.ז או שם) ← משק הבית שלו
   const homes = db.prepare(`SELECT c.id, p.name, p.id_number, p.hints FROM companies c JOIN parties p ON p.id = c.owner_party_id WHERE c.entity_type = 'household' AND c.active = 1`).all();
   if (tid) { const h = homes.find(h => h.id_number && h.id_number.replace(/\D/g, '') === tid); if (h) return h.id; }
