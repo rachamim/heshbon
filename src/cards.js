@@ -106,7 +106,7 @@ function detect(db) {
   for (const [l4, m] of found) {
     const list = [...m.entries()].sort((a, b) => b[1].n - a[1].n);
     const [cid, x] = list[0];
-    if (have.has(`${l4}|${cid}`)) continue;
+    if ([...have].some(k => k.startsWith(l4 + '|'))) continue; // כבר רשום (אולי לישות אחרת — ההחלטה של המשתמש קובעת)
     // אם אותו כרטיס הופיע אצל כמה ישויות — זה בדיוק המקרה של "שולם בכרטיס של אחר"; מציעים את הישות שהכי הרבה מופיעה, ומסמנים לבדיקה
     out.push({ last4: l4, company_id: cid, company: names[cid], count: x.n, sources: [...x.src], wallet: [...x.src].some(s => /ארנק|נוסף/.test(s)), others: list.slice(1).map(([c, y]) => `${names[c]} (${y.n})`), sure: x.src.has('פירוט אשראי') || list.length === 1 });
   }
