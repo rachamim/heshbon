@@ -39,7 +39,16 @@ function list(db, { status = 'new', company_id, entity } = {}) {
     .map(r => ({ ...r, extracted: r.extracted ? JSON.parse(r.extracted) : null }));
 }
 
+// מסמכים שעוד לא שויכו לישות: מנסים שוב לפי מה שנקרא בהם (למשל אחרי שנפתח משק בית או נוספה חברה)
+function reguess(db) {
+  const rows = db.prepare(`SELECT id, extracted FROM inbox_items WHERE status = 'new' AND company_id IS NULL AND extracted IS NOT NULL`).all();
+  let n = 0;
+  for (const r of rows) { let ex; try { ex = JSON.parse(r.extracted); } catch { continue; } const c = guessCompany(db, ex); if (c) { db.prepare('UPDATE inbox_items SET company_id = ? WHERE id = ? AND company_id IS NULL').run(c, r.id); n++; } }
+  return n;
+}
+
 function counts(db) {
+  reguess(db);
   const out = db.prepare(`SELECT status, COUNT(*) n FROM inbox_items GROUP BY status`).all().reduce((a, r) => (a[r.status] = r.n, a), {});
   // כמה ממתינים בכל ישות (לשוניות). null = לא ברור לאיזו ישות
   out.byEntity = db.prepare(`SELECT company_id, COUNT(*) n FROM inbox_items WHERE status = 'new' GROUP BY company_id`).all()
@@ -53,10 +62,10 @@ function guessCompany(db, ex) {
   const tid = String(ex.buyer_tax_id || '').replace(/\D/g, '');
   if (tid) { const c = companies.find(c => c.vat_id && c.vat_id.replace(/\D/g, '') === tid); if (c) return c.id; }
   // מסמך על שם אדם (ת.ז או שם) ← משק הבית שלו
-  const homes = db.prepare(`SELECT c.id, p.name, p.id_number FROM companies c JOIN parties p ON p.id = c.owner_party_id WHERE c.entity_type = 'household' AND c.active = 1`).all();
+  const homes = db.prepare(`SELECT c.id, p.name, p.id_number, p.hints FROM companies c JOIN parties p ON p.id = c.owner_party_id WHERE c.entity_type = 'household' AND c.active = 1`).all();
   if (tid) { const h = homes.find(h => h.id_number && h.id_number.replace(/\D/g, '') === tid); if (h) return h.id; }
   const bn = String(ex.buyer_name || '').replace(/["'״׳.]/g, '').replace(/\s+/g, ' ').trim();
-  if (bn.length >= 4) { const h = homes.find(h => { const n = String(h.name || '').replace(/["'״׳.]/g, '').replace(/\s+/g, ' ').trim(); return n.length >= 4 && (bn.includes(n) || n.includes(bn)); }); if (h) return h.id; }
+  if (bn.length >= 4) { const low = bn.toLowerCase(); const h = homes.find(h => [h.name, ...String(h.hints || '').split(',')].map(n => String(n || '').replace(/["'״׳.]/g, '').replace(/\s+/g, ' ').trim().toLowerCase()).some(n => n.length >= 4 && (low.includes(n) || n.includes(low)))); if (h) return h.id; }
   const nm = String(ex.buyer_name || '').replace(/["'״׳.\s]|בע"?מ/g, '');
   if (nm.length >= 3) {
     const c = companies.find(c => { const n = c.name.replace(/["'״׳.\s]|בע"?מ/g, ''); return n.includes(nm) || nm.includes(n); });
@@ -144,4 +153,4 @@ function restore(db, id) {
   db.prepare(`UPDATE inbox_items SET status = 'new' WHERE id = ?`).run(id);
 }
 
-module.exports = { ACCEPT, addFile, list, counts, extract, extractPending, update, approve, ignore, restore, guessCompany, mimeOf };
+module.exports = { reguess, ACCEPT, addFile, list, counts, extract, extractPending, update, approve, ignore, restore, guessCompany, mimeOf };

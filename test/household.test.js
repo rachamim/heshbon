@@ -120,3 +120,11 @@ test('כל שקל: חשבונית בלי הקצאה, שנה נסגרת להחז�
   const dl = s.items.find(i => i.kind === 'deadline');
   assert.ok(dl && dl.urgent && dl.amount === 50000, JSON.stringify(dl));
 });
+
+test('קליטה: שם באנגלית לפי מילות זיהוי של בעל הבית, ושיוך מחדש', () => {
+  const { db, home } = setup();
+  db.prepare(`UPDATE parties SET hints = 'Rami Damri, רחמים דמרי' WHERE id = (SELECT owner_party_id FROM companies WHERE id = ?)`).run(home);
+  db.prepare(`INSERT INTO inbox_items(company_id, source, file_name, sha1, status, extracted) VALUES (NULL, 'email', 'r', 'r', 'new', ?)`).run(JSON.stringify({ buyer_name: 'Rami Damri', total: 96.78 }));
+  assert.equal(IN.reguess(db), 1);
+  assert.equal(IN.counts(db).byEntity[home], 1);
+});

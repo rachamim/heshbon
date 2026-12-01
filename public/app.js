@@ -1539,11 +1539,12 @@ async function pageInbox(el) {
   const status = q.get('s') || 'new';
   // לשוניות לפי ישות: כל חברה, משק הבית, ו"לא ברור" — כדי שהמסך הראשי לא יהיה מבולגן
   const ent = status === 'new' ? (q.get('e') || '') : '';
-  const [items, counts] = await Promise.all([api(`/api/inbox?status=${status}${ent ? '&entity=' + ent : ''}`), api('/api/inbox/counts')]);
+  const counts = await api('/api/inbox/counts'); // קודם: משייך מחדש מה שעוד לא שויך
+  const items = await api(`/api/inbox?status=${status}${ent ? '&entity=' + ent : ''}`);
   state._inbox = counts.new || 0;
   const ai = state.features && state.features.ai;
   const be = counts.byEntity || {};
-  const tabs = status === 'new' && state.companies.length > 1 ? `<div class="seg" style="margin:6px 0 10px;flex-wrap:wrap">
+  const tabs = status === 'new' && (state.companies.length > 1 || be.none) ? `<div class="seg" style="margin:6px 0 10px;flex-wrap:wrap">
       <a class="${!ent ? 'active' : ''}" href="#/inbox?s=new">הכל (${counts.new || 0})</a>
       ${be.none ? `<a class="${ent === 'none' ? 'active' : ''}" href="#/inbox?s=new&e=none">❓ לא ברור (${be.none})</a>` : ''}
       ${state.companies.filter(c => be[c.id]).map(c => `<a class="${ent == c.id ? 'active' : ''}" href="#/inbox?s=new&e=${c.id}">${c.entity_type === 'household' ? '🏡 ' : ''}${e(c.name)} (${be[c.id]})</a>`).join('')}</div>` : '';
