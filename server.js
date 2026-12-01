@@ -568,7 +568,8 @@ function createApp(db) {
   app.get('/api/related/quarter/print', (req, res) => { try { res.type('html').send(RL.quarterHtml(db, { to: req.query.to })); } catch (e) { res.status(e.status || 500).send(e.message); } });
   // כרטיסי אשראי: של מי כל כרטיס (לרישום הלוואת בעלים אוטומטית)
   const CARDS = require('./src/cards');
-  app.get('/api/cards', h(() => ({ cards: CARDS.list(db), cross: CARDS.listCross(db) })));
+  app.get('/api/cards', h(() => ({ cards: CARDS.list(db), cross: CARDS.listCross(db), detected: CARDS.detect(db) })));
+  app.post('/api/cards/bulk', h((req) => { let n = 0; for (const c of (req.body.cards || [])) { try { CARDS.save(db, c); n++; } catch { } } return { added: n }; }));
   app.post('/api/cards', h((req) => CARDS.save(db, req.body)));
   app.delete('/api/cards/:id', h((req) => { CARDS.remove(db, req.params.id); return { ok: true }; }));
   // מרכז תשלומים

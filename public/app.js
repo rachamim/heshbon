@@ -1091,6 +1091,11 @@ async function pageRelated(el) {
     <div class="card"><h2>💳 כרטיסי אשראי — של מי כל כרטיס</h2>
       <p class="small">כשחשבונית שולמה בכרטיס של ישות אחרת, התוכנה רושמת לבד מי חייב למי: קנית לחברה בכרטיס הפרטי ← החברה חייבת לך (הלוואת בעלים). הוצאה פרטית בכרטיס של החברה ← אתה חייב לחברה. מספיק להגדיר כאן 4 ספרות אחרונות של כל כרטיס.</p>
       ${cd.cards.filter(k => k.active).length ? `<table><tr><th>כרטיס</th><th>של</th><th>כינוי</th><th></th></tr>${cd.cards.filter(k => k.active).map(k => `<tr><td>💳 ${e(k.last4)}</td><td>${k.entity_type === 'household' ? '🏡 ' : ''}${e(k.company)}</td><td>${e(k.label || '')}</td><td><button class="small" data-dc="${k.id}">הסר</button></td></tr>`).join('')}</table>` : ''}
+      ${cd.detected && cd.detected.length ? `<div class="alert info" style="margin-top:8px"><b>התוכנה מצאה ${cd.detected.length} כרטיסים</b> בפירוטי האשראי ובחשבוניות שכבר אושרו. מסמנים את הנכונים ולוחצים "הוסף מסומנים". אפשר לשנות לכל כרטיס של מי הוא.
+        <table style="margin-top:6px"><tr><th></th><th>כרטיס</th><th>של</th><th>נמצא ב</th><th>מופיע גם אצל</th></tr>${cd.detected.map((x, i) => `<tr><td><input type="checkbox" data-dt="${i}" ${x.sure ? 'checked' : ''}></td><td>💳 ${e(x.last4)}</td>
+          <td><select data-dtc="${i}">${state.companies.map(c => `<option value="${c.id}" ${c.id === x.company_id ? 'selected' : ''}>${e(c.name)}</option>`).join('')}</select></td>
+          <td class="small">${e(x.sources.join(', '))} · ${x.count}</td><td class="small">${e(x.others.join(', ')) || '—'}</td></tr>`).join('')}</table>
+        <div class="actions"><button class="primary" id="dtadd">הוסף מסומנים</button></div></div>` : ''}
       <form id="cdf" class="form c3" style="margin-top:8px"><label class="f">4 ספרות אחרונות<input name="last4" inputmode="numeric" maxlength="4" required placeholder="1234"></label>
         <label class="f">של מי הכרטיס<select name="company_id">${state.companies.map(c => `<option value="${c.id}">${e(c.name)}</option>`).join('')}</select></label>
         <label class="f">כינוי<input name="label" placeholder="למשל: ויזה פרטי של רמי"></label></form>
@@ -1119,6 +1124,8 @@ async function pageRelated(el) {
         d.holdings = $$('[data-h]', m).map(i => ({ company_id: Number(i.dataset.h), percent: Number(i.value || 0) })); if (p) d.id = p.id;
         try { await post('/api/related/parties', d); close(); render(); } catch (ex) { fail(ex); } } });
   $('#addp').onclick = () => partyModal(null);
+  if ($('#dtadd')) $('#dtadd').onclick = async () => { const cards = cd.detected.map((x, i) => ({ x, i })).filter(({ i }) => $(`[data-dt="${i}"]`).checked).map(({ x, i }) => ({ last4: x.last4, company_id: Number($(`[data-dtc="${i}"]`).value) }));
+    if (!cards.length) return toast('לא סומן כרטיס', true); try { const r = await post('/api/cards/bulk', { cards }); toast(`נוספו ${r.added} כרטיסים`); render(); } catch (ex) { fail(ex); } };
   $('#cdadd').onclick = async () => { const f = $('#cdf'); if (!f.reportValidity()) return; try { await post('/api/cards', formData(f)); toast('הכרטיס נוסף'); render(); } catch (ex) { fail(ex); } };
   $$('[data-dc]', el).forEach(b => b.onclick = async () => { if (!confirm('להסיר את הכרטיס?')) return; try { await api('/api/cards/' + b.dataset.dc, { method: 'DELETE' }); render(); } catch (ex) { fail(ex); } });
   $$('[data-ep]', el).forEach(b => b.onclick = () => partyModal(people.find(p => p.id == b.dataset.ep)));

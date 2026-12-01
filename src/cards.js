@@ -87,4 +87,29 @@ function listCross(db, { from, to } = {}) {
     LEFT JOIN cards k ON k.id = x.card_id LEFT JOIN documents d ON d.id = x.document_id WHERE ${w.join(' AND ')} ORDER BY x.date DESC`).all(...a);
 }
 
-module.exports = { list, save, remove, counterparty, byLast4, onDocument, suggestFor, linkPayer, listCross, norm4 };
+// כרטיסים שהתוכנה כבר מכירה ועוד לא נרשמו: מפירוטי אשראי שנקלטו, ומחשבוניות שאושרו לישות מסוימת
+function detect(db) {
+  const have = new Set(db.prepare('SELECT last4 || \'|\' || company_id k FROM cards WHERE active = 1').all().map(r => r.k));
+  const found = new Map(); // last4 -> {company_id -> {count, sources}}
+  const add = (l4, cid, src) => { l4 = norm4(l4); if (l4.length !== 4 || !cid) return; const m = found.get(l4) || new Map(); const x = m.get(cid) || { n: 0, src: new Set() }; x.n++; x.src.add(src); m.set(cid, x); found.set(l4, m); };
+  for (const b of db.prepare(`SELECT company_id, name, number FROM bank_accounts WHERE kind = 'credit_card' AND active = 1`).all()) {
+    const m = String(b.number || '').match(/(\d{4})\D*$/) || String(b.name || '').match(/(\d{4})(?!.*\d{4})/);
+    if (m) add(m[1], b.company_id, 'פירוט אשראי');
+  }
+  for (const r of db.prepare(`SELECT company_id, extracted FROM inbox_items WHERE company_id IS NOT NULL AND extracted LIKE '%card_last4%'`).all()) {
+    let ex; try { ex = JSON.parse(r.extracted); } catch { continue; }
+    if (ex.card_last4) add(ex.card_last4, r.company_id, 'חשבוניות');
+  }
+  const out = [];
+  const names = Object.fromEntries(db.prepare('SELECT id, name FROM companies').all().map(c => [c.id, c.name]));
+  for (const [l4, m] of found) {
+    const list = [...m.entries()].sort((a, b) => b[1].n - a[1].n);
+    const [cid, x] = list[0];
+    if (have.has(`${l4}|${cid}`)) continue;
+    // אם אותו כרטיס הופיע אצל כמה ישויות — זה בדיוק המקרה של "שולם בכרטיס של אחר"; מציעים את הישות שהכי הרבה מופיעה, ומסמנים לבדיקה
+    out.push({ last4: l4, company_id: cid, company: names[cid], count: x.n, sources: [...x.src], others: list.slice(1).map(([c, y]) => `${names[c]} (${y.n})`), sure: x.src.has('פירוט אשראי') || list.length === 1 });
+  }
+  return out.sort((a, b) => (b.sure - a.sure) || b.count - a.count);
+}
+
+module.exports = { detect, list, save, remove, counterparty, byLast4, onDocument, suggestFor, linkPayer, listCross, norm4 };

@@ -143,3 +143,14 @@ test('קליטה: שם חברה באנגלית לפי מילות הזיהוי ש
   db.prepare(`UPDATE parties SET hints = 'smarti aar ltd, סמארטי' WHERE kind = 'company' AND company_id = ?`).run(co);
   assert.equal(IN.guessCompany(db, { buyer_name: 'Smarti AAR LTD.' }), co);
 });
+
+test('כרטיסים: זיהוי אוטומטי מפירוטי אשראי ומחשבוניות', () => {
+  const { db, co, home } = setup();
+  db.prepare(`INSERT INTO bank_accounts(company_id, kind, name, number, account_id) VALUES (?, 'credit_card', 'ויזה עסקי', '4580-****-****-7788', ?)`).run(co, L.accountByRole(db, co, 'credit_card').id);
+  db.prepare(`INSERT INTO inbox_items(company_id, source, file_name, sha1, status, extracted) VALUES (?, 'email', 'x1', 'x1', 'done', ?), (?, 'email', 'x2', 'x2', 'done', ?)`).run(home, JSON.stringify({ card_last4: '1111' }), home, JSON.stringify({ card_last4: '1111' }));
+  const d = C.detect(db);
+  assert.ok(d.find(x => x.last4 === '7788' && x.company_id === co && x.sure));
+  assert.ok(d.find(x => x.last4 === '1111' && x.company_id === home));
+  C.save(db, { last4: '7788', company_id: co });
+  assert.ok(!C.detect(db).find(x => x.last4 === '7788'));
+});
