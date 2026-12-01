@@ -44,6 +44,8 @@ function applyType(db, cid) {
   if (!c.owner_party_id) {
     const owner = c.name.replace(/\s*(ו?משפחה|משפחת)\s*/g, ' ').trim() || c.name;
     let p = db.prepare(`SELECT id FROM parties WHERE kind = 'person' AND (name = ? OR (id_number IS NOT NULL AND id_number = ?))`).get(owner, c.vat_id || '');
+    // בעל מניות קיים ששמו מכיל את השם (למשל "רמי (רחמים) דמרי") — רק אם יש בדיוק אחד כזה
+    if (!p && owner.length >= 2) { const like = db.prepare(`SELECT id, name, hints FROM parties WHERE kind = 'person'`).all().filter(x => [x.name, ...String(x.hints || '').split(',')].some(n => String(n).trim().split(/[\s()]+/).includes(owner.split(' ')[0]))); if (like.length === 1) p = like[0]; }
     if (!p) p = { id: Number(db.prepare(`INSERT INTO parties(name, kind, id_number) VALUES (?, 'person', ?)`).run(owner, c.vat_id || null).lastInsertRowid) };
     db.prepare('UPDATE companies SET owner_party_id = ? WHERE id = ?').run(p.id, cid);
   }

@@ -128,3 +128,11 @@ test('קליטה: שם באנגלית לפי מילות זיהוי של בעל �
   assert.equal(IN.reguess(db), 1);
   assert.equal(IN.counts(db).byEntity[home], 1);
 });
+
+test('משק בית: מתחבר לבעל מניות קיים במקום ליצור כפול', () => {
+  const db = DB.open(':memory:');
+  db.prepare(`INSERT INTO parties(name, kind, hints) VALUES ('רמי (רחמים) דמרי', 'person', 'רמי דמרי')`).run();
+  const home = L.createCompany(db, { name: 'רמי ומשפחה', entity_type: 'household' });
+  assert.equal(db.prepare(`SELECT COUNT(*) n FROM parties WHERE kind = 'person'`).get().n, 1);
+  assert.equal(db.prepare('SELECT p.name FROM companies c JOIN parties p ON p.id = c.owner_party_id WHERE c.id = ?').get(home).name, 'רמי (רחמים) דמרי');
+});
