@@ -154,3 +154,27 @@ test('כרטיסים: זיהוי אוטומטי מפירוטי אשראי ומח
   C.save(db, { last4: '7788', company_id: co });
   assert.ok(!C.detect(db).find(x => x.last4 === '7788'));
 });
+
+test('כרטיסים: ארנק דיגיטלי — מספר נוסף לאותה ישות מזוהה בתשלום', () => {
+  const { db, co, home } = setup();
+  C.save(db, { last4: '1111', company_id: home }); C.save(db, { last4: '9876', company_id: home, label: 'ארנק דיגיטלי' });
+  const doc = D.createDocument(db, co, { kind: 'purchase_invoice', date: '2026-10-05', contact_name: 'ספק', total: 100, account_id: L.accountByCode(db, co, '7070').id });
+  assert.ok(C.onDocument(db, doc.id, { last4: ['5555', '9876'] }));
+  db.prepare(`INSERT INTO inbox_items(company_id, source, file_name, sha1, status, extracted) VALUES (?, 'email', 'w', 'w', 'done', ?)`).run(co, JSON.stringify({ card_last4: '4444', card_last4_alt: '3333', card_wallet: true }));
+  const d = C.detect(db);
+  assert.ok(d.find(x => x.last4 === '4444' && x.wallet)); assert.ok(d.find(x => x.last4 === '3333'));
+});
+
+test('כרטיסים: קריאה חוזרת משנה רק את מספר הכרטיס', async () => {
+  const { db, co } = setup();
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-')); fs.writeFileSync(path.join(dir, 'f.pdf'), 'x');
+  db.prepare(`INSERT INTO inbox_items(company_id, source, file_name, mime, sha1, status, kind, extracted) VALUES (?, 'email', 'f.pdf', 'application/pdf', 'f', 'done', 'purchase_invoice', ?)`).run(co, JSON.stringify({ supplier_name: 'ספק', total: 50 }));
+  const AI = { extractInvoice: async () => ({ supplier_name: 'אחר', total: 999, doc_type: 'other', card_last4: '****1234', card_wallet: 'true' }) };
+  await C.rereadCards(db, dir, AI);
+  while (C.job.running) await new Promise(r => setTimeout(r, 10));
+  const it = db.prepare('SELECT * FROM inbox_items').get();
+  const ex = JSON.parse(it.extracted);
+  assert.equal(ex.supplier_name, 'ספק'); assert.equal(ex.total, 50); assert.equal(ex.card_last4, '1234'); assert.equal(ex.card_wallet, true);
+  assert.equal(it.status, 'done'); assert.equal(C.job.found, 1);
+});

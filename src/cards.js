@@ -46,7 +46,7 @@ function byLast4(db, last4) {
 function onDocument(db, docId, { cardId, last4 } = {}) {
   const doc = db.prepare('SELECT * FROM documents WHERE id = ?').get(docId);
   if (!doc || doc.kind !== 'purchase_invoice') return null;
-  const card = cardId ? db.prepare('SELECT * FROM cards WHERE id = ?').get(Number(cardId)) : (last4 ? byLast4(db, last4) : null);
+  const card = cardId ? db.prepare('SELECT * FROM cards WHERE id = ?').get(Number(cardId)) : [].concat(last4 || []).map(l => byLast4(db, l)).find(Boolean) || null;
   if (!card || card.company_id === doc.company_id) return null;
   if (db.prepare('SELECT 1 FROM cross_payments WHERE document_id = ?').get(docId)) return null;
   const payerName = db.prepare('SELECT name FROM companies WHERE id = ?').get(card.company_id).name;
@@ -98,7 +98,8 @@ function detect(db) {
   }
   for (const r of db.prepare(`SELECT company_id, extracted FROM inbox_items WHERE company_id IS NOT NULL AND extracted LIKE '%card_last4%'`).all()) {
     let ex; try { ex = JSON.parse(r.extracted); } catch { continue; }
-    if (ex.card_last4) add(ex.card_last4, r.company_id, 'חשבוניות');
+    if (ex.card_last4) add(ex.card_last4, r.company_id, ex.card_wallet ? 'חשבוניות (ארנק דיגיטלי)' : 'חשבוניות');
+    if (ex.card_last4_alt) add(ex.card_last4_alt, r.company_id, 'חשבוניות (מספר נוסף)');
   }
   const out = [];
   const names = Object.fromEntries(db.prepare('SELECT id, name FROM companies').all().map(c => [c.id, c.name]));
@@ -107,9 +108,33 @@ function detect(db) {
     const [cid, x] = list[0];
     if (have.has(`${l4}|${cid}`)) continue;
     // אם אותו כרטיס הופיע אצל כמה ישויות — זה בדיוק המקרה של "שולם בכרטיס של אחר"; מציעים את הישות שהכי הרבה מופיעה, ומסמנים לבדיקה
-    out.push({ last4: l4, company_id: cid, company: names[cid], count: x.n, sources: [...x.src], others: list.slice(1).map(([c, y]) => `${names[c]} (${y.n})`), sure: x.src.has('פירוט אשראי') || list.length === 1 });
+    out.push({ last4: l4, company_id: cid, company: names[cid], count: x.n, sources: [...x.src], wallet: [...x.src].some(s => /ארנק|נוסף/.test(s)), others: list.slice(1).map(([c, y]) => `${names[c]} (${y.n})`), sure: x.src.has('פירוט אשראי') || list.length === 1 });
   }
   return out.sort((a, b) => (b.sure - a.sure) || b.count - a.count);
 }
 
-module.exports = { detect, list, save, remove, counterparty, byLast4, onDocument, suggestFor, linkPayer, listCross, norm4 };
+// קריאה חוזרת של מסמכים ישנים — רק כדי לשלוף מהם את מספר הכרטיס. לא משנה שום דבר אחר במסמך.
+const job = { running: false, done: 0, total: 0, found: 0, errors: 0, started: null, finished: null };
+async function rereadCards(db, FILES, AI) {
+  if (job.running) return job;
+  const fs = require('fs'); const path = require('path');
+  const rows = db.prepare(`SELECT id, file_name, mime, extracted FROM inbox_items WHERE status IN ('new','done') AND extracted IS NOT NULL
+    AND extracted NOT LIKE '%"card_last4"%' AND mime IN ('application/pdf','image/png','image/jpeg','image/webp','image/gif') ORDER BY id`).all();
+  Object.assign(job, { running: true, done: 0, total: rows.length, found: 0, errors: 0, started: new Date().toISOString(), finished: null });
+  (async () => {
+    for (const r of rows) {
+      try {
+        const ex = await AI.extractInvoice(fs.readFileSync(path.join(FILES, path.basename(r.file_name))), r.mime, []);
+        const cur = JSON.parse(r.extracted);
+        const add = { card_last4: norm4(ex.card_last4) || '', card_last4_alt: norm4(ex.card_last4_alt) || '', card_wallet: ex.card_wallet === true || ex.card_wallet === 'true' };
+        if (add.card_last4) job.found++;
+        db.prepare('UPDATE inbox_items SET extracted = ? WHERE id = ?').run(JSON.stringify({ ...cur, ...add }), r.id);
+      } catch { job.errors++; }
+      job.done++;
+    }
+    job.running = false; job.finished = new Date().toISOString();
+  })();
+  return job;
+}
+
+module.exports = { rereadCards, job, detect, list, save, remove, counterparty, byLast4, onDocument, suggestFor, linkPayer, listCross, norm4 };

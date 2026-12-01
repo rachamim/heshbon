@@ -1090,10 +1090,13 @@ async function pageRelated(el) {
       ${matrix.mismatches.length ? `<h3>אי-התאמות בין החברות</h3>${matrix.mismatches.map(m => `<div class="alert warn small">${e(m.a)} רושמת מול ${e(m.b)} ${money(m.aSays)}, והצד השני רושם ${money(m.bSays)}. הפרש ${money(m.diff)}.</div>`).join('')}` : ''}</div>
     <div class="card"><h2>💳 כרטיסי אשראי — של מי כל כרטיס</h2>
       <p class="small">כשחשבונית שולמה בכרטיס של ישות אחרת, התוכנה רושמת לבד מי חייב למי: קנית לחברה בכרטיס הפרטי ← החברה חייבת לך (הלוואת בעלים). הוצאה פרטית בכרטיס של החברה ← אתה חייב לחברה. מספיק להגדיר כאן 4 ספרות אחרונות של כל כרטיס.</p>
+      <p class="small muted">💡 גוגל פיי, אפל פיי וארנקים אחרים מציגים לפעמים 4 ספרות אחרות מהכרטיס עצמו (בעיקר בחודשים הראשונים של כרטיס חדש). מוסיפים גם אותן כשורה נוספת לאותה ישות, עם כינוי "ארנק דיגיטלי" — וכך שני המספרים מזוהים.</p>
+      ${cd.job && cd.job.running ? `<div class="alert info small">קורא מחדש מסמכים ישנים כדי למצוא מספרי כרטיסים: ${cd.job.done} מתוך ${cd.job.total} (נמצאו ${cd.job.found}). אפשר להמשיך לעבוד — רעננו בעוד כמה דקות.</div>`
+        : state.user?.role === 'admin' && state.features?.ai ? `<div class="row"><button class="small" id="cdreread">🔍 חפש מספרי כרטיסים במסמכים הישנים</button>${cd.job && cd.job.finished ? `<span class="small muted">בפעם הקודמת: נקראו ${cd.job.done}, נמצאו ${cd.job.found}.</span>` : ''}</div>` : ''}
       ${cd.cards.filter(k => k.active).length ? `<table><tr><th>כרטיס</th><th>של</th><th>כינוי</th><th></th></tr>${cd.cards.filter(k => k.active).map(k => `<tr><td>💳 ${e(k.last4)}</td><td>${k.entity_type === 'household' ? '🏡 ' : ''}${e(k.company)}</td><td>${e(k.label || '')}</td><td><button class="small" data-dc="${k.id}">הסר</button></td></tr>`).join('')}</table>` : ''}
       ${cd.detected && cd.detected.length ? `<div class="alert info" style="margin-top:8px"><b>התוכנה מצאה ${cd.detected.length} כרטיסים</b> בפירוטי האשראי ובחשבוניות שכבר אושרו. מסמנים את הנכונים ולוחצים "הוסף מסומנים". אפשר לשנות לכל כרטיס של מי הוא.
         <table style="margin-top:6px"><tr><th></th><th>כרטיס</th><th>של</th><th>נמצא ב</th><th>מופיע גם אצל</th></tr>${cd.detected.map((x, i) => `<tr><td><input type="checkbox" data-dt="${i}" ${x.sure ? 'checked' : ''}></td><td>💳 ${e(x.last4)}</td>
-          <td><select data-dtc="${i}">${state.companies.map(c => `<option value="${c.id}" ${c.id === x.company_id ? 'selected' : ''}>${e(c.name)}</option>`).join('')}</select></td>
+          <td><select data-dtc="${i}">${state.companies.map(c => `<option value="${c.id}" ${c.id === x.company_id ? 'selected' : ''}>${e(c.name)}</option>`).join('')}</select>${x.wallet ? ' <span class="pill info">ארנק</span>' : ''}</td>
           <td class="small">${e(x.sources.join(', '))} · ${x.count}</td><td class="small">${e(x.others.join(', ')) || '—'}</td></tr>`).join('')}</table>
         <div class="actions"><button class="primary" id="dtadd">הוסף מסומנים</button></div></div>` : ''}
       <form id="cdf" class="form c3" style="margin-top:8px"><label class="f">4 ספרות אחרונות<input name="last4" inputmode="numeric" maxlength="4" required placeholder="1234"></label>
@@ -1124,8 +1127,9 @@ async function pageRelated(el) {
         d.holdings = $$('[data-h]', m).map(i => ({ company_id: Number(i.dataset.h), percent: Number(i.value || 0) })); if (p) d.id = p.id;
         try { await post('/api/related/parties', d); close(); render(); } catch (ex) { fail(ex); } } });
   $('#addp').onclick = () => partyModal(null);
-  if ($('#dtadd')) $('#dtadd').onclick = async () => { const cards = cd.detected.map((x, i) => ({ x, i })).filter(({ i }) => $(`[data-dt="${i}"]`).checked).map(({ x, i }) => ({ last4: x.last4, company_id: Number($(`[data-dtc="${i}"]`).value) }));
+  if ($('#dtadd')) $('#dtadd').onclick = async () => { const cards = cd.detected.map((x, i) => ({ x, i })).filter(({ i }) => $(`[data-dt="${i}"]`).checked).map(({ x, i }) => ({ last4: x.last4, company_id: Number($(`[data-dtc="${i}"]`).value), label: x.wallet ? 'ארנק דיגיטלי' : null }));
     if (!cards.length) return toast('לא סומן כרטיס', true); try { const r = await post('/api/cards/bulk', { cards }); toast(`נוספו ${r.added} כרטיסים`); render(); } catch (ex) { fail(ex); } };
+  if ($('#cdreread')) $('#cdreread').onclick = async () => { if (!confirm('לקרוא מחדש את המסמכים הישנים כדי לשלוף מהם מספרי כרטיסים? זה עולה כמה דולרים בחשבון ה-AI.')) return; try { const j = await post('/api/cards/reread'); toast(`התחלתי: ${j.total} מסמכים`); render(); } catch (ex) { fail(ex); } };
   $('#cdadd').onclick = async () => { const f = $('#cdf'); if (!f.reportValidity()) return; try { await post('/api/cards', formData(f)); toast('הכרטיס נוסף'); render(); } catch (ex) { fail(ex); } };
   $$('[data-dc]', el).forEach(b => b.onclick = async () => { if (!confirm('להסיר את הכרטיס?')) return; try { await api('/api/cards/' + b.dataset.dc, { method: 'DELETE' }); render(); } catch (ex) { fail(ex); } });
   $$('[data-ep]', el).forEach(b => b.onclick = () => partyModal(people.find(p => p.id == b.dataset.ep)));
@@ -1610,7 +1614,7 @@ async function inboxModal(it) {
   const accFor = async (cid) => api(`/api/c/${cid}/accounts`);
   let accounts = companyId ? await accFor(companyId) : [];
   let cards = []; try { cards = (await api('/api/cards')).cards.filter(k => k.active); } catch { }
-  const cardSel = () => { const l4 = String(x.card_last4 || '').replace(/\D/g, '').slice(-4); const hit = cards.filter(k => k.last4 === l4);
+  const cardSel = () => { const l4s = [x.card_last4, x.card_last4_alt].map(v => String(v || '').replace(/\D/g, '').slice(-4)).filter(Boolean); const hit = cards.filter(k => l4s.includes(k.last4));
     return `<option value="0">בחשבון / בכרטיס של אותה ישות</option>${cards.map(k => `<option value="${k.id}" ${hit.length === 1 && hit[0].id === k.id ? 'selected' : ''}>💳 ${e(k.last4)} · ${e(k.company)}${k.label ? ' · ' + e(k.label) : ''}</option>`).join('')}`; };
   const accOpts = (sel) => '<option value="">— בחר סוג הוצאה —</option>' + accounts.filter(a => a.active && (['cogs', 'expense', 'finance', 'other'].includes(a.type) || a.role === 'fixed_assets'))
     .map(a => `<option value="${a.id}" ${a.id == sel ? 'selected' : ''}>${e(a.code)} · ${e(a.name)}</option>`).join('');
@@ -1629,7 +1633,7 @@ async function inboxModal(it) {
         <label class="f full">סוג ההוצאה<select name="account_id">${accOpts(x.account_id)}</select></label>
         <label class="f">קיזוז מע"מ<select name="vat_deductible_pct">${VAT_DED.map(([v, l]) => `<option value="${v}" ${Number(v) === Number(x.vat_deductible_pct ?? 100) ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <label class="f">מספר הקצאה<input name="allocation_number" value="${e(x.allocation_number)}"></label>
-        ${cards.length ? `<label class="f full">שולם בכרטיס<select name="card_id">${cardSel()}</select><span class="hint">כרטיס של ישות אחרת ← נרשם אוטומטית מי חייב למי (הלוואת בעלים / חוב לחברה).${x.card_last4 ? ` בחשבונית מופיע כרטיס ${e(x.card_last4)}.` : ''}</span></label>` : ''}
+        ${cards.length ? `<label class="f full">שולם בכרטיס<select name="card_id">${cardSel()}</select><span class="hint">כרטיס של ישות אחרת ← נרשם אוטומטית מי חייב למי (הלוואת בעלים / חוב לחברה).${x.card_last4 ? ` בחשבונית מופיע כרטיס ${e(x.card_last4)}${x.card_last4_alt ? ' / ' + e(x.card_last4_alt) : ''}${x.card_wallet ? ' (ארנק דיגיטלי)' : ''}.` : ''}</span></label>` : ''}
         <label class="f full">תיאור<input name="description" value="${e(x.description)}"></label>
       </div>
       <label class="f full">הערה<input name="note" value="${e(it.note)}" placeholder="למשל: פרויקט, מספר הזמנה"></label>
