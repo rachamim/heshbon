@@ -154,6 +154,8 @@ const BUILTIN = [
 
 function suggest(db, companyId, txn) {
   const desc = txn.description || '';
+  // 0. הוצאה של ישות אחרת ששולמה בכרטיס הזה (הלוואת בעלים / חוב בין חברות)
+  try { const x = require('./cards').suggestFor(db, companyId, txn); if (x) return x; } catch { }
   // 1. כללים שהמשתמש לימד
   const rules = db.prepare('SELECT r.*, a.name AS account_name, a.code FROM rules r JOIN accounts a ON a.id = r.account_id WHERE r.company_id = ? ORDER BY LENGTH(pattern) DESC').all(companyId);
   for (const r of rules) if (desc.includes(r.pattern)) return { type: 'rule', account_id: r.account_id, account_name: `${r.code} ${r.account_name}`, vat_pct: r.vat_pct, rule_id: r.id, confidence: 'high' };
@@ -249,6 +251,7 @@ function postTxn(db, companyId, txnId, opts = {}) {
       else db.prepare('INSERT INTO rules(company_id, pattern, account_id, vat_pct) VALUES (?,?,?,?)').run(companyId, opts.pattern, opts.account_id, Number(opts.vat_pct || 0));
     }
     if (opts.rule_id) db.prepare('UPDATE rules SET times_used = times_used + 1 WHERE id = ?').run(opts.rule_id);
+    if (opts.cross_id) require('./cards').linkPayer(db, opts.cross_id, entryId);
     return entryId;
   });
   return tx();
@@ -262,7 +265,7 @@ function autoPost(db, companyId, { bankAccountId } = {}) {
     const s = t.suggestion;
     if (!s || s.confidence !== 'high') continue;
     try {
-      postTxn(db, companyId, t.id, s.type === 'document' ? { document_id: s.document_id } : { account_id: s.account_id, vat_pct: s.vat_pct, rule_id: s.rule_id });
+      postTxn(db, companyId, t.id, s.type === 'document' ? { document_id: s.document_id } : { account_id: s.account_id, vat_pct: s.vat_pct, rule_id: s.rule_id, cross_id: s.cross_id });
       posted++;
     } catch (e) { errors.push(`${t.date} ${t.description}: ${e.message}`); }
   }

@@ -31,7 +31,7 @@ const isNonprofit = (db, cid) => (db.prepare('SELECT entity_type FROM companies 
 // תקרת המחזור לשנת 2026: 122,833 ₪ (מקור: כל-זכות, "עוסק פטור"; 120,000 ₪ ב-2025). הצהרה שנתית למע"מ עד 31 בינואר.
 const EXEMPT_CEILING = { 2025: 120000, 2026: 122833 };
 const isExempt = (db, cid) => (db.prepare('SELECT entity_type FROM companies WHERE id = ?').get(cid) || {}).entity_type === 'exempt';
-const noVat = (db, cid) => ['nonprofit', 'exempt'].includes((db.prepare('SELECT entity_type FROM companies WHERE id = ?').get(cid) || {}).entity_type);
+const noVat = (db, cid) => ['nonprofit', 'exempt', 'household'].includes((db.prepare('SELECT entity_type FROM companies WHERE id = ?').get(cid) || {}).entity_type);
 
 function ensureAccounts(db, cid) {
   const ins = db.prepare('INSERT INTO accounts(company_id, code, name, type, role, group_name, taxable) VALUES (?,?,?,?,?,?,0)');
@@ -42,6 +42,7 @@ function ensureAccounts(db, cid) {
 
 // מלכ"ר: אין מע"מ, אין מקדמות מס הכנסה
 function applyType(db, cid) {
+  if ((db.prepare('SELECT entity_type FROM companies WHERE id = ?').get(cid) || {}).entity_type === 'household') return require('./household').applyType(db, cid);
   if (!isNonprofit(db, cid)) return;
   ensureAccounts(db, cid);
   db.prepare('UPDATE companies SET advance_rate = 0 WHERE id = ?').run(cid);
@@ -49,6 +50,8 @@ function applyType(db, cid) {
 
 // בדיקה לפני הפקת מסמך
 function checkDocument(db, cid, kind) {
+  if ((db.prepare('SELECT entity_type FROM companies WHERE id = ?').get(cid) || {}).entity_type === 'household' && ['sale_invoice', 'sale_invoice_receipt', 'sale_credit', 'sale_receipt'].includes(kind))
+    throw L.httpErr(400, 'משק בית לא מפיק חשבוניות או קבלות. הכנסה מעסק נרשמת בחברה או בעוסק.');
   if (isExempt(db, cid) && ['sale_invoice', 'sale_invoice_receipt', 'sale_credit'].includes(kind)) throw L.httpErr(400, 'עוסק פטור מפיק קבלות בלבד — לא חשבוניות מס.');
   if (!isNonprofit(db, cid)) return;
   if (['sale_invoice', 'sale_invoice_receipt', 'sale_credit'].includes(kind))

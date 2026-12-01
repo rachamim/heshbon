@@ -13,12 +13,12 @@ async function extractInvoice(buffer, mimeType, accounts) {
   if (!isPdf && !/^image\/(png|jpe?g|webp|gif)$/i.test(mimeType)) throw L.httpErr(400, 'אפשר לקרוא רק PDF או תמונה');
   const accList = accounts.filter(a => ['cogs', 'expense', 'finance', 'other'].includes(a.type) || a.role === 'fixed_assets').map(a => `${a.id}=${a.code} ${a.name}`).join('\n');
   const prompt = `זו חשבונית מספק ישראלי. החזר JSON בלבד, בלי טקסט נוסף, בשדות:
-{"doc_type": "invoice לחשבונית מס / receipt לקבלה בלבד / work_order להזמנת עבודה או הצעת מחיר / other לכל דבר אחר (תמונה אישית, פרסומת, מסמך שאינו כספי)", "buyer_name": "שם הלקוח שהמסמך הוצא לו", "buyer_tax_id": "ח.פ של הלקוח אם מופיע", "supplier_name": "", "supplier_tax_id": "ח.פ/ע.מ של הספק, 9 ספרות", "invoice_number": "", "date": "YYYY-MM-DD", "total": מספר כולל מע"מ, "vat": סכום המע"מ, "allocation_number": "מספר הקצאה אם מופיע, אחרת ריק", "description": "תיאור קצר של מה נקנה", "account_id": המספר מהרשימה שמתאים ביותר לסוג ההוצאה, "vat_deductible_pct": 100 או 66.67 (הוצאות שוטפות של רכב פרטי — דלק, תיקונים; טלפון נייד) או 0 (כיבוד, מתנות, וגם קנייה או ליסינג של רכב פרטי — אין קיזוז לפי תקנה 14)}
+{"doc_type": "invoice לחשבונית מס / receipt לקבלה בלבד / bill לחשבון או דרישה לתשלום שעוד לא שולמו (חשמל, מים, ארנונה, גז, טלפון, אגרת רישוי רכב, דוח חנייה או תנועה, קנס, דרישת מס) / work_order להזמנת עבודה או הצעת מחיר / other לכל דבר אחר (תמונה אישית, פרסומת, מסמך שאינו כספי)", "buyer_name": "שם הלקוח שהמסמך הוצא לו", "buyer_tax_id": "ח.פ או ת.ז של הלקוח אם מופיע", "card_last4": "4 הספרות האחרונות של כרטיס האשראי שבו שולם, אם מופיעות, אחרת ריק", "due_date": "YYYY-MM-DD מועד אחרון לתשלום, אם מופיע", "pay_ref": "מספר לתשלום שמופיע במסמך: מספר חוזה / מספר נכס / מספר דוח / מספר רכב / קוד אינטרנט, אחרת ריק", "bill_kind": "רק לחשבון לתשלום: electricity / water / arnona / gas / phone / vehicle_license / fine / tax / insurance / other", "supplier_name": "", "supplier_tax_id": "ח.פ/ע.מ של הספק, 9 ספרות", "invoice_number": "", "date": "YYYY-MM-DD", "total": מספר כולל מע"מ, "vat": סכום המע"מ, "allocation_number": "מספר הקצאה אם מופיע, אחרת ריק", "description": "תיאור קצר של מה נקנה", "account_id": המספר מהרשימה שמתאים ביותר לסוג ההוצאה, "vat_deductible_pct": 100 או 66.67 (הוצאות שוטפות של רכב פרטי — דלק, תיקונים; טלפון נייד) או 0 (כיבוד, מתנות, וגם קנייה או ליסינג של רכב פרטי — אין קיזוז לפי תקנה 14)}
 רשימת חשבונות ההוצאה:
 ${accList}`;
   const body = {
     model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5',
-    max_tokens: 800,
+    max_tokens: 1000,
     messages: [{ role: 'user', content: [
       isPdf ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: buffer.toString('base64') } }
         : { type: 'image', source: { type: 'base64', media_type: mimeType.toLowerCase().replace('jpg', 'jpeg'), data: buffer.toString('base64') } },

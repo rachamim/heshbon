@@ -150,6 +150,8 @@ function center(db, { today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia
     if (c.entity_type === 'nonprofit') {
       annual.push({ company_id: c.id, company: c.name, title: `דוח כספי ודוח מילולי לרשם העמותות — שנת ${prev}`, due: `${prev + 1}-06-30`, how: 'עד 30 ביוני בשנה שאחרי שנת הדוח (רואה חשבון בהסדר אורכות — מאוחר יותר). נדרש גם לאישור ניהול תקין.', link: LINKS.npRegistrar });
       annual.push({ company_id: c.id, company: c.name, title: `טופס 1215 (דוח שנתי של מוסד ציבורי / מלכ"ר) — שנת ${prev}`, due: null, how: 'מוגש לרשות המסים, בדרך כלל ע"י רואה החשבון. "דוחות" ← "ייצוא לרו"ח" מכין את החומר.', link: LINKS.np1215 });
+    } else if (c.entity_type === 'household') {
+      annual.push({ company_id: c.id, company: c.name, title: `בדיקת החזר מס (טופס 135) — שנת ${cy - 1} ואחורה`, due: `${cy}-12-31`, how: `מסך "משק בית — החזרי מס" מראה מה נאסף: תרומות, ביטוח חיים, הפקדות לפנסיה, טופסי 106. אפשר לבקש החזר עד 6 שנים אחורה — שנת ${cy - 6} נסגרת ב-31.12.${cy}.`, link: 'https://www.gov.il/he/service/itc135' });
     } else {
       annual.push({ company_id: c.id, company: c.name, title: `דוח שנתי 1214 ומאזן — שנת ${prev}`, due: null, how: 'מוגש וחתום ע"י רואה החשבון. מסך "דוחות" ← "ייצוא לרו"ח" מכין לו את כל החומר.', link: LINKS.annual });
       annual.push({ company_id: c.id, company: c.name, title: `דיווח שנתי לרשם החברות — ${cy}`, due: null, how: 'אגרה ועדכון פרטים, פעם בשנה, באתר "תאגידים ברשת".', link: LINKS.registrar });

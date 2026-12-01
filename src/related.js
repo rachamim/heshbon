@@ -71,7 +71,16 @@ function matrix(db, { to } = {}) {
   }
   // בדיקת התאמה בין חברות: היתרה של א' מול ב' צריכה להיות הפוכה ליתרה של ב' מול א'
   const mismatches = [];
+  // משק בית: מול החברות הוא מיוצג על ידי בעל הבית (אדם), לא כחברה
+  const homeOwner = Object.fromEntries(db.prepare(`SELECT id, owner_party_id FROM companies WHERE entity_type = 'household' AND owner_party_id IS NOT NULL`).all().map(h => [h.id, h.owner_party_id]));
   for (const r of rows.filter(r => r.kind === 'company' && r.party_company)) {
+    if (homeOwner[r.party_company]) continue;
+    if (homeOwner[r.company_id]) {
+      const o = rows.find(x => x.company_id === r.party_company && x.party_id === homeOwner[r.company_id]);
+      const ob = o ? o.balance : 0;
+      if (r.balance + ob !== 0) mismatches.push({ a: r.company, b: r.party, aSays: r.balance, bSays: ob, diff: r.balance + ob });
+      continue;
+    }
     const other = rows.find(x => x.company_id === r.party_company && x.party_company === r.company_id);
     if (r.company_id > r.party_company && other) continue;
     const ob = other ? other.balance : 0;
@@ -146,6 +155,44 @@ function taxChecks(db, year = Number(today().slice(0, 4))) {
   return out;
 }
 
+// ---------- דוח רבעוני: מי חייב למי ----------
+// to: סוף הרבעון (YYYY-MM-DD). מחזיר יתרה בתחילת הרבעון, בסופו, והשינוי — לכל חברה מול כל צד.
+function quarterBounds(to) {
+  const d = to || today(); const y = Number(d.slice(0, 4)); const q = Math.floor((Number(d.slice(5, 7)) - 1) / 3);
+  const fromM = q * 3 + 1, toM = fromM + 2; const last = new Date(Date.UTC(y, toM, 0)).getUTCDate();
+  const pad = (n) => String(n).padStart(2, '0');
+  return { from: `${y}-${pad(fromM)}-01`, to: `${y}-${pad(toM)}-${pad(last)}`, label: `רבעון ${q + 1}/${y}`, prevEnd: fromM === 1 ? `${y - 1}-12-31` : `${y}-${pad(fromM - 1)}-${pad(new Date(Date.UTC(y, fromM - 1, 0)).getUTCDate())}` };
+}
+function quarterReport(db, { to } = {}) {
+  const b = quarterBounds(to);
+  const m = matrix(db, { to: b.to });
+  const rows = m.rows.map(r => ({ ...r, opening: balanceAt(db, r.account_id, b.prevEnd), change: r.balance - balanceAt(db, r.account_id, b.prevEnd) }))
+    .filter(r => r.balance || r.opening);
+  const cross = require('./cards').listCross(db, { from: b.from, to: b.to });
+  return { ...b, rows, people: m.people, mismatches: m.mismatches, cross, checks: taxChecks(db, Number(b.to.slice(0, 4))) };
+}
+function quarterHtml(db, opts) {
+  const r = quarterReport(db, opts);
+  const e = (s) => String(s ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+  const f = (ag) => (ag / 100).toLocaleString('he-IL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const who = (bal) => bal > 0 ? 'חייב לחברה' : bal < 0 ? 'החברה חייבת לו' : 'מאוזן';
+  return `<!doctype html><html dir="rtl" lang="he"><head><meta charset="utf-8"><title>מי חייב למי — ${e(r.label)}</title>
+<style>body{font-family:Arial,sans-serif;max-width:900px;margin:30px auto;color:#111;font-size:14px}h1{font-size:20px}h2{font-size:16px;margin-top:24px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #bbb;padding:5px 8px;text-align:right}th{background:#eee}.n{direction:ltr;text-align:left}.warn{background:#fff7ed;border:1px solid #fdba74;padding:8px;margin:6px 0}.muted{color:#666;font-size:12px}@media print{button{display:none}}</style></head><body>
+<button onclick="print()">🖨 הדפס / שמור PDF</button>
+<h1>מי חייב למי — ${e(r.label)}</h1><p class="muted">${e(r.from)} עד ${e(r.to)}</p>
+<h2>סיכום לכל בעל מניות</h2>
+<table><tr><th>שם</th><th>החברות חייבות לו</th><th>הוא חייב לחברות</th><th>נטו</th></tr>
+${r.people.map(p => `<tr><td>${e(p.name)}</td><td class="n">${f(p.owedToHim)}</td><td class="n">${f(p.heOwes)}</td><td class="n"><b>${f(p.net)}</b> ${p.net > 0 ? '(מגיע לו)' : p.net < 0 ? '(הוא חייב)' : ''}</td></tr>`).join('') || '<tr><td colspan="4">אין יתרות</td></tr>'}</table>
+<h2>פירוט לפי חברה</h2>
+<table><tr><th>חברה</th><th>מול</th><th>בתחילת הרבעון</th><th>תנועה ברבעון</th><th>בסוף הרבעון</th><th>מצב</th></tr>
+${r.rows.map(x => `<tr><td>${e(x.company)}</td><td>${e(x.party)}</td><td class="n">${f(x.opening)}</td><td class="n">${f(x.change)}</td><td class="n"><b>${f(x.balance)}</b></td><td>${who(x.balance)}</td></tr>`).join('') || '<tr><td colspan="6">אין יתרות</td></tr>'}</table>
+${r.cross.length ? `<h2>תשלומים בכרטיס של ישות אחרת ברבעון</h2><table><tr><th>תאריך</th><th>ההוצאה של</th><th>שולם בכרטיס של</th><th>ספק</th><th>סכום</th></tr>
+${r.cross.map(x => `<tr><td>${e(x.date)}</td><td>${e(x.expense_company)}</td><td>${e(x.payer_company)}${x.last4 ? ' · ' + e(x.last4) : ''}</td><td>${e(x.contact_name)}</td><td class="n">${f(x.amount)}</td></tr>`).join('')}</table>` : ''}
+${r.mismatches.length ? `<h2>אי התאמות בין החברות</h2>${r.mismatches.map(x => `<div class="warn">${e(x.a)} רושמת מול ${e(x.b)} ${f(x.aSays)}, ו-${e(x.b)} רושמת ${f(x.bSays)}. הפרש ${f(x.diff)}.</div>`).join('')}` : ''}
+${r.checks.length ? `<h2>לתשומת לב (סעיפים 3(ט), 3(ט1))</h2>${r.checks.map(c => `<div class="warn">${e(c.text)}</div>`).join('')}` : ''}
+<p class="muted">הופק מקולמוס חשבונות. לא ייעוץ מס — לעבור עם רואה החשבון.</p></body></html>`;
+}
+
 // ---------- הסכם הלוואה ----------
 function agreementHtml(db, id) {
   const a = db.prepare('SELECT * FROM loan_agreements WHERE id = ?').get(id); if (!a) throw L.httpErr(404, 'לא נמצא');
@@ -188,4 +235,4 @@ function saveAgreement(db, d) {
 }
 const listAgreements = (db) => db.prepare(`SELECT a.*, c.name AS company, p.name AS party FROM loan_agreements a JOIN companies c ON c.id = a.company_id JOIN parties p ON p.id = a.party_id ORDER BY a.date DESC`).all();
 
-module.exports = { ensureCompanyParties, listParties, saveParty, partyAccount, matrix, setOpening, suggestTransfers, postToParty, postPair, taxChecks, agreementHtml, saveAgreement, listAgreements };
+module.exports = { quarterBounds, quarterReport, quarterHtml, ensureCompanyParties, listParties, saveParty, partyAccount, matrix, setOpening, suggestTransfers, postToParty, postPair, taxChecks, agreementHtml, saveAgreement, listAgreements };

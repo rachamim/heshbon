@@ -182,7 +182,7 @@ function deadlines(db, { today = new Intl.DateTimeFormat('en-CA', { timeZone: 'A
       const beforeStart = c.start_date && p.to < c.start_date; // לפני שהתחילו לעבוד עם התוכנה — רק אם כבר נרשם משהו
       // מע"מ ומקדמות — רק לתקופות שהסתיימו
       const np = c.entity_type === 'nonprofit'; // מלכ"ר: אין דיווח מע"מ ומקדמות; במקומם מס שכר
-      if (!np && !seen.has(p.key) && p.to < today) {
+      if (!np && c.entity_type !== 'household' && !seen.has(p.key) && p.to < today) {
         seen.add(p.key);
         for (const kind of c.entity_type === 'exempt' ? ['advance'] : ['vat', 'advance']) {
           const f = db.prepare('SELECT * FROM filings WHERE company_id = ? AND kind = ? AND period = ?').get(c.id, kind, p.key);

@@ -463,6 +463,47 @@ function open(file) {
   for (const [c, t] of [['wht', 'INTEGER NOT NULL DEFAULT 0'], ['ref_doc_id', 'INTEGER'], ['cancel_reason', 'TEXT'], ['cancelled_at', 'TEXT'], ['is_opening', 'INTEGER NOT NULL DEFAULT 0']]) if (!docCols.includes(c)) db.exec(`ALTER TABLE documents ADD COLUMN ${c} ${t}`);
   if (!docCols.includes('invoice_link')) db.exec('ALTER TABLE documents ADD COLUMN invoice_link INTEGER NOT NULL DEFAULT 0');
   if (!docCols.includes('reminders')) db.exec('ALTER TABLE documents ADD COLUMN reminders INTEGER NOT NULL DEFAULT 0');
+  // משק בית: מי בעל הבית (צד קשור מסוג אדם) — כדי שחוב בין משק הבית לחברה יירשם מול האדם
+  if (!cols.includes('owner_party_id')) db.exec('ALTER TABLE companies ADD COLUMN owner_party_id INTEGER');
+  // כרטיסי אשראי: של מי הכרטיס (חברה / משק בית). משמש לרישום הלוואת בעלים אוטומטית.
+  db.exec(`CREATE TABLE IF NOT EXISTS cards (
+    id INTEGER PRIMARY KEY,
+    last4 TEXT NOT NULL,
+    label TEXT,
+    company_id INTEGER NOT NULL REFERENCES companies(id),
+    active INTEGER NOT NULL DEFAULT 1,
+    UNIQUE(last4, company_id)
+  )`);
+  // תשלום שבוצע בכרטיס של ישות אחת עבור הוצאה של ישות אחרת
+  db.exec(`CREATE TABLE IF NOT EXISTS cross_payments (
+    id INTEGER PRIMARY KEY,
+    document_id INTEGER NOT NULL REFERENCES documents(id),
+    expense_company_id INTEGER NOT NULL,   -- של מי ההוצאה
+    payer_company_id INTEGER NOT NULL,     -- בכרטיס של מי שולם
+    card_id INTEGER,
+    amount INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    entry_expense INTEGER,                 -- הרישום בספרי בעל ההוצאה
+    entry_payer INTEGER,                   -- הרישום בספרי המשלם
+    created_at TEXT DEFAULT (datetime('now'))
+  )`);
+  // מרכז תשלומים: חשבונות שצריך לשלם (חשמל, ארנונה, טסט, דוחות, מסים)
+  db.exec(`CREATE TABLE IF NOT EXISTS bills (
+    id INTEGER PRIMARY KEY,
+    company_id INTEGER REFERENCES companies(id),
+    payee TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'other',    -- electricity | water | arnona | gas | vehicle_license | fine | tax | insurance | phone | other
+    ref TEXT,                              -- מספר חשבון / מספר דוח / מספר נכס לתשלום
+    amount INTEGER,
+    due_date TEXT,
+    pay_url TEXT,
+    status TEXT NOT NULL DEFAULT 'open',   -- open | paid | cancelled
+    paid_at TEXT,
+    inbox_id INTEGER,
+    notes TEXT,
+    created_at TEXT DEFAULT (datetime('now'))
+  )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS payees (name TEXT PRIMARY KEY, kind TEXT, pay_url TEXT)`);
   require('./taxparams').seed(db);
   return db;
 }

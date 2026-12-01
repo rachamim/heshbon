@@ -10,7 +10,7 @@ const issues = []; const add = (where, kind, msg) => { const k = `${where}|${kin
 
 const BAD_TEXT = [/\bundefined\b/, /\bNaN\b/, /\[object Object\]/, /Invalid Date/, /\bnull\b/, /\{\s*"[a-zA-Z_]+"\s*:/];
 // לא נחשב תקלה: שמות מוצרים/קוד שהמשתמש אמור לראות
-const OK_LATIN = /^(PDF|CSV|XLSX?|ZIP|BKMV(DATA)?|INI|VAT|SOW|AI|API|SMTP|IMAP|Gmail|Google|Outlook|Office|WhatsApp|QR|ID|OK|URL|Railway|Claude|Anthropic|Visa|Mastercard|PCN874|PCN|ICU|Pom|Jazz|Hip|Hop|App|Password|SSL|HTTPS?|www|com|il|co|net|org|gov|e\.g|IBAN|SWIFT|BYNET|Bynet|Max|Isracard|Cal|Leumi|Poalim|Discount|Mizrahi|Tefahot|Fibi|Excel|Word|Rivhit|Hashavshevet|Priority|SAP|Tax|Shuma|kolmus|heshbon|name|gmail|example|myaccount|google|pay|https|http)$/i;
+const OK_LATIN = /^(Authenticator|PDF|CSV|XLSX?|ZIP|BKMV(DATA)?|INI|VAT|SOW|AI|API|SMTP|IMAP|Gmail|Google|Outlook|Office|WhatsApp|QR|ID|OK|URL|Railway|Claude|Anthropic|Visa|Mastercard|PCN874|PCN|ICU|Pom|Jazz|Hip|Hop|App|Password|SSL|HTTPS?|www|com|il|co|net|org|gov|e\.g|IBAN|SWIFT|BYNET|Bynet|Max|Isracard|Cal|Leumi|Poalim|Discount|Mizrahi|Tefahot|Fibi|Excel|Word|Rivhit|Hashavshevet|Priority|SAP|Tax|Shuma|kolmus|heshbon|name|gmail|example|myaccount|google|pay|https|http)$/i;
 
 async function scan(page, where) {
   let t; for (let a = 0; a < 3 && !t; a++) { try { t = await page.evaluate(SCAN); } catch { await sleep(1200); } }
@@ -71,6 +71,13 @@ function scanText(t, where) {
     out.car = await j(`/api/c/${co}/assets`, { kind: 'vehicle', name: 'טויוטה', details: { plate: '12-345-67', license_type: 'private' }, items: [{ type: 'expiry', title: 'טסט', next_date: t, remind_days: 30 }] });
     out.prop2 = await j(`/api/c/${co}/assets`, { kind: 'property', name: 'המחסן', items: [{ type: 'payment', title: 'שכר דירה', amount: 6000, every_months: 1, next_date: t }] });
     out.npr = await j(`/api/c/${np}/documents`, { kind: 'sale_receipt', date: t, contact_name: 'הורה', total: 350, payment_method: 'transfer', project: 'סניף חיפה' });
+    // משק בית, כרטיס פרטי, הוצאה של החברה בכרטיס הפרטי, חשבון לתשלום
+    out.home = await j('/api/companies', { name: 'ישראל ומשפחה', entity_type: 'household', vat_id: '000000018' });
+    const home = out.home.j && out.home.j.id; out.homeId = home;
+    out.card = await j('/api/cards', { last4: '4321', company_id: home, label: 'ויזה פרטי' });
+    const accs = await (await fetch(`/api/c/${home}/accounts`)).json();
+    out.don = await j(`/api/c/${home}/documents`, { kind: 'purchase_invoice', date: t, contact_name: 'עמותה מוכרת', total: 1200, account_id: accs.find(a => a.code === '7500').id });
+    out.bill = await j('/api/bills', { payee: 'חברת החשמל', kind: 'electricity', company_id: home, amount: 412.5, due_date: t, ref: '346578' });
     return out;
   });
   for (const [k, v] of Object.entries(seed)) if (v && v.s && v.s >= 400) add('הזנת נתונים', `הזנה נכשלה (${k})`, JSON.stringify(v.j));
@@ -78,9 +85,9 @@ function scanText(t, where) {
   // ---- 3. כל מסך, כל לשונית, כל כפתור — בשתי החברות ----
   const routes = await page.evaluate(() => Object.keys(ROUTES));
   const DANGER = /מחק|בטל|יציאה|delete|הסר|נתק|ניתוק|שלח במייל|שלח עכשיו|שלח בקשה|שידור|לשדר|הפק|ייבא|ייבוא|סגור תקופה|נעל|חודש ✓|שולם|איפוס|reset|הורד|⬇|הדפס|print|קובץ|שמור|העלה|חבר|התחבר/i;
-  for (const cid of [seed.co, seed.np]) {
+  for (const cid of [seed.co, seed.np, seed.homeId].filter(Boolean)) {
     await page.evaluate((c) => { localStorage.setItem('cid', c); }, cid); await page.goto(B + '/#/'); await page.reload(); await sleep(1500);
-    const coName = cid === seed.np ? 'עמותה' : 'חברה';
+    const coName = cid === seed.np ? 'עמותה' : cid === seed.homeId ? 'משק בית' : 'חברה';
     for (const r of routes) {
       where = `${coName} · ${r || 'לוח בקרה'}`;
       await page.goto(`${B}/#/${r}`); await sleep(1300); await scan(page, where);

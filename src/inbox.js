@@ -27,17 +27,24 @@ function addFile(db, FILES, f) {
   return Number(r.lastInsertRowid);
 }
 
-function list(db, { status = 'new', company_id } = {}) {
+function list(db, { status = 'new', company_id, entity } = {}) {
   const where = ['1=1']; const args = [];
   if (status && status !== 'all') { where.push('i.status = ?'); args.push(status); }
   if (company_id) { where.push('(i.company_id = ? OR i.company_id IS NULL)'); args.push(company_id); }
+  // לשונית בתיבה: ישות מסוימת בלבד, או "none" = לא ברור לאיזו ישות
+  if (entity === 'none') where.push('i.company_id IS NULL');
+  else if (entity) { where.push('i.company_id = ?'); args.push(Number(entity)); }
   return db.prepare(`SELECT i.*, c.name AS company_name FROM inbox_items i LEFT JOIN companies c ON c.id = i.company_id
     WHERE ${where.join(' AND ')} ORDER BY i.received_at DESC, i.id DESC LIMIT 500`).all(...args)
     .map(r => ({ ...r, extracted: r.extracted ? JSON.parse(r.extracted) : null }));
 }
 
 function counts(db) {
-  return db.prepare(`SELECT status, COUNT(*) n FROM inbox_items GROUP BY status`).all().reduce((a, r) => (a[r.status] = r.n, a), {});
+  const out = db.prepare(`SELECT status, COUNT(*) n FROM inbox_items GROUP BY status`).all().reduce((a, r) => (a[r.status] = r.n, a), {});
+  // כמה ממתינים בכל ישות (לשוניות). null = לא ברור לאיזו ישות
+  out.byEntity = db.prepare(`SELECT company_id, COUNT(*) n FROM inbox_items WHERE status = 'new' GROUP BY company_id`).all()
+    .reduce((a, r) => (a[r.company_id == null ? 'none' : r.company_id] = r.n, a), {});
+  return out;
 }
 
 // מזהה לאיזו חברה המסמך שייך לפי ח.פ או שם הלקוח שמופיע בו
@@ -45,6 +52,11 @@ function guessCompany(db, ex) {
   const companies = db.prepare('SELECT id, name, vat_id FROM companies').all();
   const tid = String(ex.buyer_tax_id || '').replace(/\D/g, '');
   if (tid) { const c = companies.find(c => c.vat_id && c.vat_id.replace(/\D/g, '') === tid); if (c) return c.id; }
+  // מסמך על שם אדם (ת.ז או שם) ← משק הבית שלו
+  const homes = db.prepare(`SELECT c.id, p.name, p.id_number FROM companies c JOIN parties p ON p.id = c.owner_party_id WHERE c.entity_type = 'household' AND c.active = 1`).all();
+  if (tid) { const h = homes.find(h => h.id_number && h.id_number.replace(/\D/g, '') === tid); if (h) return h.id; }
+  const bn = String(ex.buyer_name || '').replace(/["'״׳.]/g, '').replace(/\s+/g, ' ').trim();
+  if (bn.length >= 4) { const h = homes.find(h => { const n = String(h.name || '').replace(/["'״׳.]/g, '').replace(/\s+/g, ' ').trim(); return n.length >= 4 && (bn.includes(n) || n.includes(bn)); }); if (h) return h.id; }
   const nm = String(ex.buyer_name || '').replace(/["'״׳.\s]|בע"?מ/g, '');
   if (nm.length >= 3) {
     const c = companies.find(c => { const n = c.name.replace(/["'״׳.\s]|בע"?מ/g, ''); return n.includes(nm) || nm.includes(n); });
@@ -62,11 +74,13 @@ async function extract(db, FILES, AI, id) {
     const cidForAccounts = it.company_id || (db.prepare('SELECT id FROM companies WHERE active = 1 ORDER BY id LIMIT 1').get() || {}).id;
     const accounts = cidForAccounts ? db.prepare('SELECT * FROM accounts WHERE company_id = ? AND active = 1').all(cidForAccounts) : [];
     const ex = await AI.extractInvoice(buf, it.mime, accounts);
-    const kind = { invoice: 'purchase_invoice', receipt: 'receipt', work_order: 'work_order' }[ex.doc_type] || (ex.total ? 'purchase_invoice' : 'other');
+    const kind = { invoice: 'purchase_invoice', receipt: 'receipt', work_order: 'work_order', bill: 'bill' }[ex.doc_type] || (ex.total ? 'purchase_invoice' : 'other');
     const company = it.company_id || guessCompany(db, ex);
     // מספר החשבון שהוצע שייך לחברה שלפיה נבנתה הרשימה; אם החברה אחרת — לא משתמשים בו
     if (company && company !== cidForAccounts) delete ex.account_id;
     db.prepare('UPDATE inbox_items SET extracted = ?, extract_error = NULL, kind = COALESCE(kind, ?), company_id = ? WHERE id = ?').run(JSON.stringify(ex), kind, company, id);
+    // חשבון לתשלום (חשמל, ארנונה, דוח...) ← נכנס גם למרכז התשלומים
+    if (kind === 'bill') { try { require('./bills').fromInbox(db, { ...it, company_id: company }, ex); } catch { } }
     // ממייל / ווטסאפ אישי: מה שאינו חשבונית, קבלה או הזמנה — מוסתר לבד (אפשר להחזיר בלשונית "הוסתר")
     const onlyDocs = (db.prepare(`SELECT value FROM settings WHERE key = 'inbox_only_docs'`).get() || { value: '1' }).value !== '0';
     if (onlyDocs && ['email', 'whatsapp'].includes(it.source) && kind === 'other') db.prepare(`UPDATE inbox_items SET status = 'ignored', note = COALESCE(note, 'הוסתר לבד: לא נראה כמו חשבונית') WHERE id = ?`).run(id);
@@ -106,14 +120,19 @@ function approve(db, id, body) {
   const kind = body.kind || it.kind || 'purchase_invoice';
   const tx = db.transaction(() => {
     let docId = null;
+    let cross = null;
     if (kind === 'purchase_invoice' || kind === 'purchase_credit') {
       const doc = body.document || {};
       const r = D.createDocument(db, companyId, { ...doc, kind, file_name: it.file_name });
       docId = r.id;
+      // שולם בכרטיס של ישות אחרת ← חוב בין הישויות (הלוואת בעלים / משיכת בעלים)
+      const ex = it.extracted ? JSON.parse(it.extracted) : {};
+      if (kind === 'purchase_invoice' && body.card_id !== '' && body.card_id !== 0) cross = require('./cards').onDocument(db, docId, body.card_id ? { cardId: body.card_id } : { last4: ex.card_last4 });
     }
+    if (kind === 'bill') { const ex = it.extracted ? JSON.parse(it.extracted) : {}; require('./bills').fromInbox(db, { ...it, company_id: companyId }, { ...ex, doc_type: 'bill' }); }
     db.prepare(`UPDATE inbox_items SET status = 'done', company_id = ?, kind = ?, document_id = ?, note = COALESCE(?, note) WHERE id = ?`)
       .run(companyId, kind, docId, body.note || null, id);
-    return { ok: true, document_id: docId };
+    return { ok: true, document_id: docId, cross };
   });
   return tx();
 }

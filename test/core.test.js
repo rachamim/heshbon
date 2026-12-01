@@ -204,7 +204,7 @@ test('תיבת קליטה: כפילות, זיהוי חברה, אישור כהו�
   assert.throws(() => IN.restore(db, id), /נרשם/);
   const id2 = IN.addFile(db, FILES, { buffer: Buffer.from('work order ' + 'y'.repeat(2000)), name: 'הזמנה.pdf' });
   IN.approve(db, id2, { company_id: cid, kind: 'work_order', note: 'פרויקט א' });
-  assert.deepStrictEqual(IN.counts(db), { done: 2 });
+  assert.deepStrictEqual(IN.counts(db), { done: 2, byEntity: {} });
 });
 
 test('תיקיית קליטה: מסמכים לתיבה, אקסל בנק לתנועות, הקובץ עובר ל"נקלט"', () => {
@@ -693,7 +693,7 @@ test('ניכוי במקור: קבלה, קיזוז במקדמות, תשלום ל�
 
 test('עוסק פטור: קבלות בלבד, בלי מע"מ, מקדמות כרגיל, תקרת מחזור', () => {
   const db = DB.open(':memory:'); taxparams.seed(db);
-  const c = L.createCompany(db, { name: 'פטור', entity_type: 'exempt', advance_rate: 3, vat_period: 'monthly' });
+  const c = L.createCompany(db, { name: 'פטור', entity_type: 'exempt', advance_rate: 3, vat_period: 'monthly', start_date: '2026-01-01' });
   assert.throws(() => D.createDocument(db, c, { kind: 'sale_invoice', date: '2026-11-05', contact_name: 'x', net: 100 }), /קבלות בלבד/);
   D.createDocument(db, c, { kind: 'sale_receipt', date: '2026-11-05', contact_name: 'x', total: 1000, payment_method: 'cash' });
   const pi = D.createDocument(db, c, { kind: 'purchase_invoice', date: '2026-11-06', contact_name: 'ספק', total: 118 }).id;

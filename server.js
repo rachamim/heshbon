@@ -337,7 +337,7 @@ function createApp(db) {
     const ita = companies.map(c => ({ company_id: c.id, name: c.name, ...ITA.status(db, c.id) })).filter(x => x.connected && (x.expired || x.days_left <= 14));
     const allocMissing = db.prepare(`SELECT d.id, d.number, d.company_id, d.alloc_error FROM documents d WHERE d.kind IN ('sale_invoice','sale_invoice_receipt') AND d.alloc_status = 'error' AND d.allocation_number IS NULL AND d.status != 'cancelled'`).all().filter(d => canSee(req, d.company_id));
     const backup = req.user.role === 'admin' ? (({ connected, stale, last_err }) => ({ connected, stale, last_err }))(OS.status(db)) : null;
-    return { today, companies, arrangements, fixedReminders, backup, ita, allocMissing, deadlines: T.deadlines(db, { today, monthsBack: 12 }).filter(d => !d.company_id || canSee(req, d.company_id)).filter(d => d.status === 'open' && (d.overdue || (d.days_left != null && d.days_left <= 21) || d.days_left == null)) };
+    return { today, companies, arrangements, fixedReminders, backup, ita, allocMissing, bills: require('./src/bills').upcoming(db, 14, allowed(req)), deadlines: T.deadlines(db, { today, monthsBack: 12 }).filter(d => !d.company_id || canSee(req, d.company_id)).filter(d => d.status === 'open' && (d.overdue || (d.days_left != null && d.days_left <= 21) || d.days_left == null)) };
   }));
 
   // ---------- חשבונות ----------
@@ -475,7 +475,7 @@ function createApp(db) {
   AI.setKeyGetter(() => SEC.dec(getSetting('anthropic_api_key')));
 
   // ---------- תיבת קליטה ----------
-  app.get('/api/inbox', h((req) => IN.list(db, { status: req.query.status || 'new', company_id: req.query.company_id ? Number(req.query.company_id) : null })));
+  app.get('/api/inbox', h((req) => IN.list(db, { status: req.query.status || 'new', company_id: req.query.company_id ? Number(req.query.company_id) : null, entity: req.query.entity || null })));
   app.get('/api/inbox/counts', h(() => IN.counts(db)));
   app.post('/api/inbox/upload', upload.array('files', 200), h((req) => {
     let added = 0, dup = 0, skipped = 0;
@@ -562,6 +562,25 @@ function createApp(db) {
   app.post('/api/related/pair', h((req) => RL.postPair(db, Number(req.body.out_id), Number(req.body.in_id))));
   app.post('/api/related/agreements', h((req) => RL.saveAgreement(db, req.body)));
   app.get('/api/related/agreements/:id/print', (req, res) => { try { res.type('html').send(RL.agreementHtml(db, Number(req.params.id))); } catch (e) { res.status(e.status || 500).send(e.message); } });
+  // דוח רבעוני "מי חייב למי"
+  app.get('/api/related/quarter', h((req) => RL.quarterReport(db, { to: req.query.to })));
+  app.get('/api/related/quarter/print', (req, res) => { try { res.type('html').send(RL.quarterHtml(db, { to: req.query.to })); } catch (e) { res.status(e.status || 500).send(e.message); } });
+  // כרטיסי אשראי: של מי כל כרטיס (לרישום הלוואת בעלים אוטומטית)
+  const CARDS = require('./src/cards');
+  app.get('/api/cards', h(() => ({ cards: CARDS.list(db), cross: CARDS.listCross(db) })));
+  app.post('/api/cards', h((req) => CARDS.save(db, req.body)));
+  app.delete('/api/cards/:id', h((req) => { CARDS.remove(db, req.params.id); return { ok: true }; }));
+  // מרכז תשלומים
+  const BILLS = require('./src/bills');
+  app.get('/api/bills', h((req) => ({ list: BILLS.list(db, { status: req.query.status || 'open', companyIds: allowed(req) }), kinds: BILLS.KINDS, tax: BILLS.TAX_LINKS })));
+  app.post('/api/bills', h((req) => { if (req.body.company_id && !canSee(req, Number(req.body.company_id))) throw L.httpErr(403, 'אין הרשאה'); return BILLS.save(db, req.body); }));
+  app.post('/api/bills/:id/status', h((req) => { BILLS.setStatus(db, req.params.id, req.body.status); return { ok: true }; }));
+  // משק בית: החזרי מס
+  const HH = require('./src/household');
+  app.get('/api/c/:cid/household/refund', h((req) => HH.refund(db, cid(req))));
+  // "כל שקל": כסף שאפשר עוד לקבל או לחסוך
+  const OPT = require('./src/optimize');
+  app.get('/api/optimize', h((req) => OPT.scan(db, { companyIds: allowed(req) })));
 
   // ---------- חיסכון וחריגים ----------
   app.get('/api/savings', h(() => ({ costs: SV.companyCosts(db), bank: SV.bankFeesAndSubs(db), lateRate: Number(getSetting('late_interest_rate') || 6) })));
