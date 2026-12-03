@@ -1760,6 +1760,7 @@ function mailModal(c) {
     <label class="f other">שרת IMAP<input name="host" value="${e(cfg.host)}" dir="ltr"></label>
     <label class="f other">פורט<input name="port" value="${e(cfg.port || 993)}" dir="ltr"></label>
     <label class="f">לקלוט מיילים מתאריך<input type="date" name="since" value="${e(cfg.since || new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10))}"></label>
+    <label class="chk full"><input type="checkbox" name="read_old" ${cfg.read_old ? 'checked' : ''}> לקרוא אוטומטית גם מיילים ישנים (מעל 45 יום). בלי הסימון — הם נכנסים לתיבת הקליטה, וקוראים רק את מה שצריך (חוסך כסף בסריקה גדולה אחורה).</label>
     <label class="f">שייך תמיד לחברה (לא חובה)<select name="company_id"><option value="">— לפי המסמך —</option>${state.companies.map(x => `<option value="${x.id}" ${x.id == cfg.company_id ? 'selected' : ''}>${e(x.name)}</option>`).join('')}</select></label>
     <label class="chk full"><input type="checkbox" name="archive_only" ${cfg.archive_only ? 'checked' : ''}> רק לייבוא דוחות לארכיון — בלי קליטה אוטומטית של כל הקבצים מהתיבה (מתאים לתיבה אישית)</label>
     <div class="full alert info small"><b>ב-Gmail:</b> נכנסים ל-myaccount.google.com ← אבטחה ← "סיסמאות אפליקציה", יוצרים סיסמה בשם "חשבון" ומדביקים כאן (16 אותיות). צריך שאימות דו-שלבי יהיה מופעל. הסיסמה נשמרת רק במחשב הזה.</div>
@@ -1769,7 +1770,7 @@ function mailModal(c) {
       const tog = () => $$('.other', m).forEach(x => x.style.display = f.provider.value === 'other' ? '' : 'none'); f.provider.onchange = tog; tog();
       $('#msave', m).onclick = async () => {
         if (!f.reportValidity()) return;
-        const d = formData(f); const config = { provider: d.provider, user: d.user, pass: d.pass, folder: d.folder || 'INBOX', since: d.since, company_id: d.company_id ? Number(d.company_id) : null, archive_only: !!f.archive_only.checked };
+        const d = formData(f); const config = { provider: d.provider, user: d.user, pass: d.pass, folder: d.folder || 'INBOX', since: d.since, company_id: d.company_id ? Number(d.company_id) : null, archive_only: !!f.archive_only.checked, read_old: !!(f.read_old && f.read_old.checked) };
         if (d.provider === 'other') { config.host = d.host; config.port = d.port; }
         try {
           let id = c && c.id;

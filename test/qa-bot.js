@@ -10,7 +10,7 @@ const issues = []; const add = (where, kind, msg) => { const k = `${where}|${kin
 
 const BAD_TEXT = [/\bundefined\b/, /\bNaN\b/, /\[object Object\]/, /Invalid Date/, /\bnull\b/, /\{\s*"[a-zA-Z_]+"\s*:/];
 // לא נחשב תקלה: שמות מוצרים/קוד שהמשתמש אמור לראות
-const OK_LATIN = /^(Authenticator|PDF|CSV|XLSX?|ZIP|BKMV(DATA)?|INI|VAT|SOW|AI|API|SMTP|IMAP|Gmail|Google|Outlook|Office|WhatsApp|QR|ID|OK|URL|Railway|Claude|Anthropic|Visa|Mastercard|PCN874|PCN|ICU|Pom|Jazz|Hip|Hop|App|Password|SSL|HTTPS?|www|com|il|co|net|org|gov|e\.g|IBAN|SWIFT|BYNET|Bynet|Max|Isracard|Cal|Leumi|Poalim|Discount|Mizrahi|Tefahot|Fibi|Excel|Word|Rivhit|Hashavshevet|Priority|SAP|Tax|Shuma|kolmus|heshbon|name|gmail|example|myaccount|google|pay|https|http)$/i;
+const OK_LATIN = /^(EUR|USD|GBP|ZIP|Authenticator|PDF|CSV|XLSX?|ZIP|BKMV(DATA)?|INI|VAT|SOW|AI|API|SMTP|IMAP|Gmail|Google|Outlook|Office|WhatsApp|QR|ID|OK|URL|Railway|Claude|Anthropic|Visa|Mastercard|PCN874|PCN|ICU|Pom|Jazz|Hip|Hop|App|Password|SSL|HTTPS?|www|com|il|co|net|org|gov|e\.g|IBAN|SWIFT|BYNET|Bynet|Max|Isracard|Cal|Leumi|Poalim|Discount|Mizrahi|Tefahot|Fibi|Excel|Word|Rivhit|Hashavshevet|Priority|SAP|Tax|Shuma|kolmus|heshbon|name|gmail|example|myaccount|google|pay|https|http)$/i;
 
 async function scan(page, where) {
   let t; for (let a = 0; a < 3 && !t; a++) { try { t = await page.evaluate(SCAN); } catch { await sleep(1200); } }

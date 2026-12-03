@@ -12,7 +12,7 @@ const PRESETS = {
 function cfgOf(conn) {
   const c = require('./secure').openCfg(JSON.parse(conn.config || '{}'));
   const p = PRESETS[c.provider] || {};
-  return { id: conn.id, host: c.host || p.host, port: Number(c.port || p.port || 993), user: c.user, pass: c.pass, oauth: c.oauth || null, folder: c.folder || 'INBOX', since: c.since || null, company_id: c.company_id || null };
+  return { id: conn.id, host: c.host || p.host, port: Number(c.port || p.port || 993), user: c.user, pass: c.pass, oauth: c.oauth || null, folder: c.folder || 'INBOX', since: c.since || null, company_id: c.company_id || null, read_old: !!c.read_old };
 }
 // פרטי ההתחברות: סיסמת אפליקציה, או טוקן (חיבור בלחיצה עם Google / Outlook)
 async function auth(cfg) {
@@ -56,6 +56,8 @@ async function sync(db, FILES, conn) {
       if (state.uidValidity && String(state.uidValidity) !== String(box.uidValidity)) state.lastUid = 0;
       state.uidValidity = String(box.uidValidity);
       let range;
+      // סריקה ראשונה אחורה: מיילים ישנים (מעל 45 יום) נכנסים בלי קריאה אוטומטית — קוראים רק מה שצריך, כדי לא לשלם על כל קובץ
+      const backfill = !state.lastUid; const oldCut = Date.now() - 45 * 864e5;
       if (state.lastUid) range = { uid: `${Number(state.lastUid) + 1}:*` };
       else {
         const since = cfg.since ? new Date(cfg.since) : new Date(Date.now() - 30 * 864e5);
@@ -74,6 +76,7 @@ async function sync(db, FILES, conn) {
           const id = Inbox.addFile(db, FILES, {
             buffer: a.content, name, mime: a.contentType, source: 'email', company_id: cfg.company_id,
             from: mail.from && mail.from.text, subject: mail.subject, date: (mail.date || new Date()).toISOString(),
+            no_ai: backfill && mail.date && mail.date.getTime() < oldCut && !cfg.read_old,
           });
           if (id) added++;
         }
