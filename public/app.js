@@ -1568,14 +1568,16 @@ async function pageInbox(el) {
       <b>גרור לכאן חשבוניות, קבלות והזמנות (PDF או תמונה)</b> — אפשר הרבה קבצים בבת אחת, גם מהעבר.<br>
       <span class="muted small">או לחץ כאן לבחירת קבצים. מסמכים מהמייל נכנסים לכאן לבד (מגדירים בדף "חיבורים").</span>
       <input type="file" id="upf" multiple accept=".pdf,image/*" style="display:none"></div>
+    <div class="row" style="margin:-4px 0 10px"><button class="small" id="waexp">📲 ייבוא שיחת ווטסאפ (קובץ ZIP מהטלפון)</button></div>
+    ${ai && counts.unread ? `<div class="alert info">📥 ${counts.unread} קבצים נכנסו בלי קריאה אוטומטית (ייבוא גדול). אפשר לפתוח כל אחד ולקרוא רק אותו ("✨ קרא שוב"), או לקרוא את כולם — בערך $${Math.max(1, Math.round(counts.unread * 0.03))}. <button class="small primary" id="readall">✨ קרא את כולם</button></div>` : ''}
     ${ai ? '' : '<div class="alert info small">טיפ: בדף "חיבורים" אפשר להפעיל קריאה אוטומטית — התוכנה תמלא לבד ספק, סכום, מע"מ וחברה.</div>'}
     <div class="card">${items.length ? `<table class="tbl"><thead><tr><th>התקבל</th><th>מקור</th><th>קובץ</th><th>חברה</th><th>מה זה</th><th>ספק</th><th>סכום</th><th></th></tr></thead><tbody>
       ${items.map(it => { const x = it.extracted || {}; return `<tr>
         <td>${fmtDate((it.received_at || '').slice(0, 10))}</td>
-        <td>${it.source === 'email' ? '📧 ' + e((it.from_addr || '').replace(/<.*>/, '').slice(0, 25)) : it.source === 'folder' ? '📁' : '⬆'}</td>
+        <td>${it.source === 'email' ? '📧 ' + e((it.from_addr || '').replace(/<.*>/, '').slice(0, 25)) : it.source === 'whatsapp' ? '💬 ' + e((it.from_addr || '').replace(/^ווטסאפ( \(ייצוא\))?:\s*/, '').slice(0, 25)) : it.source === 'folder' ? '📁' : '⬆'}</td>
         <td><a href="/api/inbox/${it.id}/file" target="_blank">${e((it.original_name || '').slice(0, 40))}</a></td>
         <td>${e(it.company_name || '—')}</td>
-        <td>${e(INBOX_KIND[it.kind] || (it.extract_error ? '⚠ לא נקרא' : ai && status === 'new' ? 'נקרא…' : '—'))}</td>
+        <td>${e(INBOX_KIND[it.kind] || (it.extract_error ? '⚠ לא נקרא' : it.no_ai && !it.extracted ? '— (לא נקרא)' : ai && status === 'new' ? 'נקרא…' : '—'))}</td>
         <td>${e(x.supplier_name || '')}</td><td>${x.total ? money(Math.round(x.total * 100)) : ''}</td>
         <td class="nowrap">${status === 'new' ? `<button class="primary small" data-open="${it.id}">טפל</button> <button class="small" data-ign="${it.id}">הסתר</button>`
           : it.document_id ? `<a class="small" onclick="viewDocOf(${it.company_id},${it.document_id})">ההוצאה</a>` : `<button class="small" data-res="${it.id}">החזר לטיפול</button>`}</td></tr>`; }).join('')}
@@ -1597,7 +1599,9 @@ async function pageInbox(el) {
   $$('[data-res]', el).forEach(b => b.onclick = async () => { try { await post(`/api/inbox/${b.dataset.res}/restore`); render(); } catch (ex) { fail(ex); } });
   $$('[data-open]', el).forEach(b => b.onclick = () => inboxModal(items.find(i => i.id == b.dataset.open)));
   // רענון אוטומטי כל עוד יש מסמכים שעוד נקראים
-  if (ai && status === 'new' && items.some(i => !i.extracted && !i.extract_error)) setTimeout(() => { if (location.hash.startsWith('#/inbox')) render(); }, 8000);
+  if ($('#readall', el)) $('#readall', el).onclick = async () => { try { const r = await post('/api/inbox/read-all', {}); toast(`קורא ${r.started} קבצים — זה לוקח כמה דקות`); render(); } catch (ex) { fail(ex); } };
+  $('#waexp', el).onclick = () => waExportModal();
+  if (ai && status === 'new' && items.some(i => !i.extracted && !i.extract_error && !i.no_ai)) setTimeout(() => { if (location.hash.startsWith('#/inbox')) render(); }, 8000);
 }
 
 async function viewDocOf(companyId, docId) {
@@ -2027,6 +2031,31 @@ async function pageReportsCenter(el) {
 }
 
 
+// ---------- ייבוא שיחת ווטסאפ (ZIP) ----------
+function waExportModal() {
+  const ai = state.features && state.features.ai;
+  modal('ייבוא שיחת ווטסאפ', `<div class="small" style="line-height:1.8">
+      <b>בטלפון:</b> פותחים את הצ'אט ← ⋮ (או שם הצ'אט באייפון) ← "עוד" ← <b>"ייצוא צ'אט"</b> ← <b>"כולל מדיה"</b> ← שולחים את הקובץ לעצמך (מייל / גוגל דרייב) ושומרים אותו במחשב.<br>
+      <b>כאן:</b> בוחרים את קובץ ה-ZIP. התוכנה לוקחת ממנו PDF ותמונות (בלי מדבקות, הקלטות וסרטונים), עם התאריך שבו כל קובץ נשלח.</div>
+    <form id="wef" class="form" style="margin-top:8px">
+      <label class="f full">קובץ ZIP<input type="file" name="file" accept=".zip,application/zip" required></label>
+      <label class="f">רק קבצים מתאריך (לא חובה)<input type="date" name="since"></label>
+      <label class="f">שייך לישות (לא חובה)<select name="company_id"><option value="">לפי המסמך</option>${state.companies.map(c => `<option value="${c.id}">${e(c.name)}</option>`).join('')}</select></label>
+      ${ai ? `<label class="chk full"><input type="checkbox" name="auto_read"> לקרוא אוטומטית כל קובץ (בערך 3 סנט לקובץ). בלי הסימון — הקבצים נכנסים לתיבה, וקוראים רק את מה שצריך.</label>` : ''}
+    </form><div id="weres"></div>
+    <div class="actions"><button class="primary" id="wego">ייבא</button><button data-close>סגור</button></div>`, { onOpen: (m) => {
+      $('#wego', m).onclick = async () => {
+        const f = $('#wef', m); if (!f.reportValidity()) return;
+        const fd = new FormData(); fd.append('file', f.file.files[0]); fd.append('since', f.since.value); fd.append('company_id', f.company_id.value); fd.append('auto_read', f.auto_read && f.auto_read.checked ? '1' : '0');
+        $('#wego', m).disabled = true; $('#weres', m).innerHTML = '<div class="muted">מעלה וקורא את הקובץ…</div>';
+        try { const r = await api('/api/inbox/whatsapp-export', { method: 'POST', body: fd });
+          $('#weres', m).innerHTML = `<div class="alert ok">צ'אט "${e(r.chat)}": נמצאו ${r.found} קבצים · נוספו ${r.added}${r.dup ? ` · ${r.dup} כבר היו` : ''}${r.old ? ` · ${r.old} לפני התאריך` : ''}.</div>`;
+          if (location.hash.startsWith('#/inbox')) render();
+        } catch (ex) { $('#weres', m).innerHTML = ''; fail(ex); } finally { $('#wego', m).disabled = false; }
+      };
+    } });
+}
+
 // ---------- כרטיס ווטסאפ ----------
 async function waCard(box) {
   if (!box || !document.body.contains(box)) return;
@@ -2038,7 +2067,8 @@ async function waCard(box) {
     <div class="${w.state === 'connected' ? 'ok' : 'muted'}">${S[w.state] || w.state}${w.me ? ' · ' + e(w.me) : ''}${w.error ? ' · ' + e(w.error) : ''}</div>
     ${w.state === 'qr' && w.qr ? `<div style="text-align:center;margin:10px 0"><img src="${w.qr}" style="width:240px;height:240px;border:8px solid #fff;box-shadow:0 0 0 1px #ddd"><div class="small">בטלפון: ווטסאפ ← ⋮ / הגדרות ← <b>מכשירים מקושרים</b> ← <b>קישור מכשיר</b> ← סורקים את הקוד</div></div>` : ''}
     ${['off', 'error'].includes(w.state) ? `<label class="f" style="max-width:260px;margin-top:8px">לסרוק אחורה חשבוניות מתאריך<input type="date" id="wasince" value="${e(w.settings.histSince)}"></label>
-      <div class="small muted">בסריקת ה-QR ווטסאפ שולח לתוכנה את ההיסטוריה, והתוכנה מוציאה ממנה חשבוניות מהתאריך הזה. ככל שהתאריך רחוק יותר — זה לוקח יותר זמן.</div>` : ''}
+      <div class="small muted">בסריקת ה-QR ווטסאפ שולח לתוכנה את ההיסטוריה, והתוכנה מוציאה ממנה חשבוניות מהתאריך הזה. ככל שהתאריך רחוק יותר — זה לוקח יותר זמן.</div>
+      ${state.features && state.features.ai ? `<label class="chk"><input type="checkbox" id="waread" ${w.settings.histRead ? 'checked' : ''}> לקרוא אוטומטית גם את הקבצים מההיסטוריה (בערך 3 סנט לקובץ). בלי הסימון — נכנסים לתיבה, וקוראים רק את מה שצריך.</label>` : ''}` : ''}
     ${w.history && w.history.total ? `<div class="small" style="margin-top:6px">📜 סריקה אחורה: נמצאו ${w.history.total} קבצים בהיסטוריה · נקלטו ${w.history.done}${w.history.pending ? ` · ${w.history.pending} ממתינים (תמונות מצ'אטים שלא נבחרו)` : ''}${w.history.failed ? ` · ${w.history.failed} כבר לא זמינים בווטסאפ` : ''}${w.history.running ? ' · <b>קולט עכשיו…</b>' : ''}</div>` : ''}
     ${w.state === 'connected' && w.history && !w.history.total ? `<div class="small muted" style="margin-top:6px">כדי לסרוק אחורה חיבור שכבר קיים: "נתק לגמרי" וסורקים את ה-QR מחדש — ווטסאפ שולח את ההיסטוריה רק בחיבור חדש.</div>` : ''}
     <div class="row" style="margin-top:8px">${['off', 'error'].includes(w.state) ? '<button class="primary small" id="wacon">חבר ווטסאפ</button>' : '<button class="small" id="waoff">הפסק</button><button class="small danger" id="walogout">נתק לגמרי</button>'}</div>
@@ -2049,7 +2079,7 @@ async function waCard(box) {
       ${w.chats.map(c => `<label class="chk"><input type="checkbox" data-jid="${e(c.jid)}" ${sel.has(c.jid) ? 'checked' : ''}> ${e(c.name || c.jid.split('@')[0])}${c.jid.endsWith('@g.us') ? ' (קבוצה)' : ''} <span class="muted small">· ${c.media_count} קבצים</span></label>`).join('') || '<div class="muted small">עוד לא התקבלו קבצים.</div>'}
       <button class="small primary" id="wasave" style="margin-top:6px">שמור</button></details>` : ''}`;
   const re = () => waCard(box);
-  if ($('#wacon', box)) $('#wacon', box).onclick = async () => { try { if ($('#wasince', box)) await put('/api/whatsapp/settings', { histSince: $('#wasince', box).value }); await post('/api/whatsapp/connect'); setTimeout(re, 1500); } catch (ex) { fail(ex); } };
+  if ($('#wacon', box)) $('#wacon', box).onclick = async () => { try { if ($('#wasince', box)) await put('/api/whatsapp/settings', { histSince: $('#wasince', box).value, histRead: !!($('#waread', box) && $('#waread', box).checked) }); await post('/api/whatsapp/connect'); setTimeout(re, 1500); } catch (ex) { fail(ex); } };
   if ($('#waoff', box)) $('#waoff', box).onclick = async () => { await post('/api/whatsapp/disconnect', {}); re(); };
   if ($('#walogout', box)) $('#walogout', box).onclick = async () => { if (!confirmInline($('#walogout', box))) return; await post('/api/whatsapp/disconnect', { logout: true }); re(); };
   if ($('#wasave', box)) $('#wasave', box).onclick = async () => {

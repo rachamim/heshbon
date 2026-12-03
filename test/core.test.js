@@ -204,7 +204,7 @@ test('תיבת קליטה: כפילות, זיהוי חברה, אישור כהו�
   assert.throws(() => IN.restore(db, id), /נרשם/);
   const id2 = IN.addFile(db, FILES, { buffer: Buffer.from('work order ' + 'y'.repeat(2000)), name: 'הזמנה.pdf' });
   IN.approve(db, id2, { company_id: cid, kind: 'work_order', note: 'פרויקט א' });
-  assert.deepStrictEqual(IN.counts(db), { done: 2, byEntity: {} });
+  assert.deepStrictEqual(IN.counts(db), { done: 2, byEntity: {}, unread: 0 });
 });
 
 test('תיקיית קליטה: מסמכים לתיבה, אקסל בנק לתנועות, הקובץ עובר ל"נקלט"', () => {

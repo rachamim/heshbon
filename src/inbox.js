@@ -21,9 +21,9 @@ function addFile(db, FILES, f) {
   if (db.prepare('SELECT 1 FROM inbox_items WHERE sha1 = ?').get(sha1)) return null;
   const safe = `inbox-${Date.now()}-${crypto.randomBytes(4).toString('hex')}${path.extname(f.name || '').slice(0, 8).toLowerCase()}`;
   fs.writeFileSync(path.join(FILES, safe), f.buffer);
-  const r = db.prepare(`INSERT INTO inbox_items(company_id, source, file_name, original_name, mime, size, sha1, from_addr, subject, received_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?)`).run(f.company_id || null, f.source || 'upload', safe, f.name || safe, mimeOf(f.name, f.mime), f.buffer.length, sha1,
-    f.from || null, f.subject || null, f.date || new Date().toISOString());
+  const r = db.prepare(`INSERT INTO inbox_items(company_id, source, file_name, original_name, mime, size, sha1, from_addr, subject, received_at, no_ai)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(f.company_id || null, f.source || 'upload', safe, f.name || safe, mimeOf(f.name, f.mime), f.buffer.length, sha1,
+    f.from || null, f.subject || null, f.date || new Date().toISOString(), f.no_ai ? 1 : 0);
   return Number(r.lastInsertRowid);
 }
 
@@ -47,12 +47,20 @@ function reguess(db) {
   return n;
 }
 
+// "קרא את כל מה שלא נקרא": משחרר את הקבצים שנכנסו בלי קריאה
+function unreadCount(db) { return db.prepare(`SELECT COUNT(*) n FROM inbox_items WHERE status = 'new' AND extracted IS NULL AND no_ai = 1`).get().n; }
+function releaseAll(db, ids = null) {
+  if (Array.isArray(ids) && ids.length) { const q = db.prepare('UPDATE inbox_items SET no_ai = 0 WHERE id = ?'); for (const id of ids) q.run(Number(id)); return ids.length; }
+  return db.prepare(`UPDATE inbox_items SET no_ai = 0 WHERE status = 'new' AND extracted IS NULL AND no_ai = 1`).run().changes;
+}
+
 function counts(db) {
   reguess(db);
   const out = db.prepare(`SELECT status, COUNT(*) n FROM inbox_items GROUP BY status`).all().reduce((a, r) => (a[r.status] = r.n, a), {});
   // כמה ממתינים בכל ישות (לשוניות). null = לא ברור לאיזו ישות
   out.byEntity = db.prepare(`SELECT company_id, COUNT(*) n FROM inbox_items WHERE status = 'new' GROUP BY company_id`).all()
     .reduce((a, r) => (a[r.company_id == null ? 'none' : r.company_id] = r.n, a), {});
+  out.unread = unreadCount(db);
   return out;
 }
 
@@ -113,8 +121,11 @@ async function extractPending(db, FILES, AI) {
   if (running || !AI.enabled()) return 0;
   running = true; let n = 0;
   try {
-    const ids = db.prepare(`SELECT id FROM inbox_items WHERE status = 'new' AND extracted IS NULL AND extract_error IS NULL AND mime IN ('application/pdf','image/png','image/jpeg','image/webp','image/gif') ORDER BY id LIMIT 30`).all().map(r => r.id);
-    for (const id of ids) { if (await extract(db, FILES, AI, id)) n++; }
+    for (;;) {
+      const ids = db.prepare(`SELECT id FROM inbox_items WHERE status = 'new' AND extracted IS NULL AND extract_error IS NULL AND no_ai = 0 AND mime IN ('application/pdf','image/png','image/jpeg','image/webp','image/gif') ORDER BY id LIMIT 30`).all().map(r => r.id);
+      if (!ids.length) break;
+      for (const id of ids) { if (await extract(db, FILES, AI, id)) n++; else db.prepare(`UPDATE inbox_items SET extract_error = COALESCE(extract_error, 'לא נקרא') WHERE id = ? AND extracted IS NULL`).run(id); }
+    }
   } finally { running = false; }
   return n;
 }
@@ -160,4 +171,4 @@ function restore(db, id) {
   db.prepare(`UPDATE inbox_items SET status = 'new' WHERE id = ?`).run(id);
 }
 
-module.exports = { reguess, ACCEPT, addFile, list, counts, extract, extractPending, update, approve, ignore, restore, guessCompany, mimeOf };
+module.exports = { unreadCount, releaseAll, reguess, ACCEPT, addFile, list, counts, extract, extractPending, update, approve, ignore, restore, guessCompany, mimeOf };

@@ -476,6 +476,19 @@ function createApp(db) {
   AI.setKeyGetter(() => SEC.dec(getSetting('anthropic_api_key')));
 
   // ---------- תיבת קליטה ----------
+  // ייבוא שיחת ווטסאפ שיוצאה מהטלפון (ZIP כולל מדיה)
+  app.post('/api/inbox/whatsapp-export', multer({ storage: multer.memoryStorage(), limits: { fileSize: 400 * 1024 * 1024 } }).single('file'), h(async (req) => {
+    if (!req.file) throw L.httpErr(400, 'לא נבחר קובץ');
+    const r = await require('./src/wa-export').importZip(db, FILES, { buffer: req.file.buffer, name: Buffer.from(req.file.originalname, 'latin1').toString('utf8'),
+      since: L.validDate(req.body.since || '') ? req.body.since : null, noAi: req.body.auto_read !== '1', companyId: req.body.company_id ? Number(req.body.company_id) : null });
+    if (req.body.auto_read === '1' && AI.enabled()) IN.extractPending(db, FILES, AI).catch(() => { });
+    return r;
+  }));
+  // לקרוא עכשיו את מה שנכנס בלי קריאה אוטומטית (הכל, או רשימה)
+  app.post('/api/inbox/read-all', h((req) => {
+    if (!AI.enabled()) throw L.httpErr(400, 'קריאה אוטומטית לא מופעלת. מוסיפים מפתח בדף "חיבורים".');
+    const n = IN.releaseAll(db, req.body.ids); IN.extractPending(db, FILES, AI).catch(() => { }); return { started: n };
+  }));
   app.get('/api/inbox', h((req) => IN.list(db, { status: req.query.status || 'new', company_id: req.query.company_id ? Number(req.query.company_id) : null, entity: req.query.entity || null })));
   app.get('/api/inbox/counts', h(() => IN.counts(db)));
   app.post('/api/inbox/upload', upload.array('files', 200), h((req) => {
@@ -830,7 +843,7 @@ function createApp(db) {
   app.get('/api/whatsapp', h(() => ({ ...WA.status(), settings: WA.settings(db), chats: WA.seen(db), history: WA.historyStats(db) })));
   app.post('/api/whatsapp/connect', h(async () => { WA.saveSettings(db, { ...WA.settings(db), enabled: true }); return WA.start(waCtx()); }));
   app.post('/api/whatsapp/disconnect', h(async (req) => { await WA.stop(db, { logout: !!req.body.logout }); return { ok: true }; }));
-  app.put('/api/whatsapp/settings', h((req) => { adminOnly(req); const cur = WA.settings(db); WA.saveSettings(db, { ...cur, mode: req.body.mode || cur.mode, chats: Array.isArray(req.body.chats) ? req.body.chats : cur.chats, pdfFromAll: req.body.pdfFromAll !== undefined ? !!req.body.pdfFromAll : cur.pdfFromAll, histSince: L.validDate(req.body.histSince || '') ? req.body.histSince : cur.histSince }); WA.processHistory().catch(() => { }); return { ok: true }; }));
+  app.put('/api/whatsapp/settings', h((req) => { adminOnly(req); const cur = WA.settings(db); WA.saveSettings(db, { ...cur, mode: req.body.mode || cur.mode, chats: Array.isArray(req.body.chats) ? req.body.chats : cur.chats, pdfFromAll: req.body.pdfFromAll !== undefined ? !!req.body.pdfFromAll : cur.pdfFromAll, histSince: L.validDate(req.body.histSince || '') ? req.body.histSince : cur.histSince, histRead: req.body.histRead !== undefined ? !!req.body.histRead : cur.histRead }); WA.processHistory().catch(() => { }); return { ok: true }; }));
   app.startWhatsApp = () => WA.resume(waCtx());
 
   // ---------- חיבורים ----------

@@ -503,6 +503,8 @@ function open(file) {
     notes TEXT,
     created_at TEXT DEFAULT (datetime('now'))
   )`);
+  // קובץ שנכנס בלי קריאה אוטומטית (ייבוא גדול) — נקרא רק כשמבקשים, כדי לא לשלם על כל קובץ
+  if (!db.prepare('PRAGMA table_info(inbox_items)').all().some(c => c.name === 'no_ai')) db.exec('ALTER TABLE inbox_items ADD COLUMN no_ai INTEGER NOT NULL DEFAULT 0');
   // ווטסאפ: הודעות עם קבצים מההיסטוריה (סריקה אחורה). שומרים את ההודעה כדי להוריד את הקובץ גם אחרי שבוחרים צ'אט.
   db.exec(`CREATE TABLE IF NOT EXISTS wa_history (
     id TEXT PRIMARY KEY,                 -- מזהה ההודעה בווטסאפ

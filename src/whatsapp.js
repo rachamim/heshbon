@@ -17,7 +17,7 @@ function settings(db) {
   const raw = (db.prepare(`SELECT value FROM settings WHERE key = 'wa_settings'`).get() || {}).value;
   const s = raw ? JSON.parse(raw) : {};
   const y = new Date().getFullYear();
-  return { mode: s.mode || 'selected', chats: s.chats || [], pdfFromAll: s.pdfFromAll !== false, enabled: !!s.enabled, histSince: s.histSince || `${y}-01-01` };
+  return { mode: s.mode || 'selected', chats: s.chats || [], pdfFromAll: s.pdfFromAll !== false, enabled: !!s.enabled, histSince: s.histSince || `${y}-01-01`, histRead: !!s.histRead };
 }
 function saveSettings(db, s) {
   db.prepare(`INSERT INTO settings(key, value) VALUES ('wa_settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(JSON.stringify(s));
@@ -105,7 +105,7 @@ async function processHistory() {
           const opts = { logger: require('pino')({ level: 'silent' }), reuploadRequest: st.sock ? st.sock.updateMediaMessage : async (x) => x };
           const buffer = await download(m, 'buffer', {}, opts);
           const chat = db.prepare('SELECT name FROM wa_chats WHERE jid = ?').get(r.jid);
-          Inbox.addFile(db, FILES, { buffer, name: media.name.replace(/whatsapp-\d+/, `whatsapp-${r.ts}`), mime: media.mime, source: 'whatsapp', from: `ווטסאפ: ${(chat && chat.name) || r.jid.split('@')[0]}`, subject: media.caption || null, date: new Date(r.ts * 1000).toISOString() });
+          Inbox.addFile(db, FILES, { buffer, name: media.name.replace(/whatsapp-\d+/, `whatsapp-${r.ts}`), mime: media.mime, source: 'whatsapp', from: `ווטסאפ: ${(chat && chat.name) || r.jid.split('@')[0]}`, subject: media.caption || null, date: new Date(r.ts * 1000).toISOString(), no_ai: !cfg.histRead });
           db.prepare(`UPDATE wa_history SET status = 'done', msg = '{}' WHERE id = ?`).run(r.id); st.hist.done++;
         } catch (e) { db.prepare(`UPDATE wa_history SET status = 'failed', error = ? WHERE id = ?`).run(String(e.message || e).slice(0, 200), r.id); st.hist.failed++; }
         await new Promise(res => setTimeout(res, 400));
