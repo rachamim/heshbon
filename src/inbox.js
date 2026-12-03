@@ -40,7 +40,15 @@ function list(db, { status = 'new', company_id, entity } = {}) {
 }
 
 // מסמכים שעוד לא שויכו לישות: מנסים שוב לפי מה שנקרא בהם (למשל אחרי שנפתח משק בית או נוספה חברה)
+// כשיש רק ישות אחת פעילה — אין מה לנחש: הכל שלה
+function onlyCompany(db) {
+  const r = db.prepare(`SELECT id FROM companies WHERE active = 1`).all();
+  return r.length === 1 ? r[0].id : null;
+}
+
 function reguess(db) {
+  const only = onlyCompany(db);
+  if (only) db.prepare(`UPDATE inbox_items SET company_id = ? WHERE status = 'new' AND company_id IS NULL`).run(only);
   const rows = db.prepare(`SELECT id, extracted FROM inbox_items WHERE status = 'new' AND company_id IS NULL AND extracted IS NOT NULL`).all();
   let n = 0;
   for (const r of rows) { let ex; try { ex = JSON.parse(r.extracted); } catch { continue; } const c = guessCompany(db, ex); if (c) { db.prepare('UPDATE inbox_items SET company_id = ? WHERE id = ? AND company_id IS NULL').run(c, r.id); n++; } }
@@ -86,7 +94,7 @@ function guessCompany(db, ex) {
     const c = companies.find(c => { const n = c.name.replace(/["'״׳.\s]|בע"?מ/g, ''); return n.includes(nm) || nm.includes(n); });
     if (c) return c.id;
   }
-  return null;
+  return onlyCompany(db);
 }
 
 // קריאה אוטומטית של מסמך אחד (אם יש מפתח AI)
