@@ -140,7 +140,7 @@ function approve(db, id, body) {
     if (kind === 'purchase_invoice' || kind === 'purchase_credit') {
       const doc = body.document || {};
       const r = D.createDocument(db, companyId, { ...doc, kind, file_name: it.file_name });
-      docId = r.id;
+      docId = r.id; var preStartMsg = r.pre_start ? r.warnings[r.warnings.length - 1] : null;
       // שולם בכרטיס של ישות אחרת ← חוב בין הישויות (הלוואת בעלים / משיכת בעלים)
       const ex = it.extracted ? JSON.parse(it.extracted) : {};
       if (kind === 'purchase_invoice' && body.card_id !== '' && body.card_id !== 0) cross = require('./cards').onDocument(db, docId, body.card_id ? { cardId: body.card_id } : { last4: [ex.card_last4, ex.card_last4_alt].filter(Boolean) });
@@ -148,7 +148,7 @@ function approve(db, id, body) {
     if (kind === 'bill') { const ex = it.extracted ? JSON.parse(it.extracted) : {}; require('./bills').fromInbox(db, { ...it, company_id: companyId }, { ...ex, doc_type: 'bill' }); }
     db.prepare(`UPDATE inbox_items SET status = 'done', company_id = ?, kind = ?, document_id = ?, note = COALESCE(?, note) WHERE id = ?`)
       .run(companyId, kind, docId, body.note || null, id);
-    return { ok: true, document_id: docId, cross };
+    return { ok: true, document_id: docId, cross, note: typeof preStartMsg !== 'undefined' ? preStartMsg : null };
   });
   return tx();
 }

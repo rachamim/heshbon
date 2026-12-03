@@ -64,6 +64,12 @@ function createDocument(db, companyId, d) {
   const NP = require('./nonprofit'); NP.checkDocument(db, companyId, kind);
   // חשבונית ספק במטבע חוץ: ממירים לשקלים לפי השער שנבחר (שער יציג), ושומרים את הסכום המקורי
   const fx = KINDS[kind].side === 'purchase' ? require('./fx').convertDoc(d) : null;
+  // מסמך ספק מלפני תחילת הניהול בתוכנה: היתרה שלו כבר בתוך יתרות הפתיחה — שומרים לתיעוד ולבדיקה, בלי רישום בספרים
+  const startDate = (db.prepare('SELECT start_date FROM companies WHERE id = ?').get(companyId) || {}).start_date;
+  // רק כשכבר נטענו יתרות פתיחה — אחרת אין כפילות, והמסמך נרשם כרגיל
+  const preStart = KINDS[kind].side === 'purchase' && !d.no_post && !d.force_post && startDate && d.date < startDate
+    && !!db.prepare(`SELECT 1 FROM journal_entries WHERE company_id = ? AND source = 'opening' LIMIT 1`).get(companyId);
+  if (preStart) d.no_post = true;
   if (KINDS[kind].side === 'sale' && !d.no_post) { const miss = L.issuerMissing(db, companyId);
     if (miss.length) { const e = L.httpErr(400, 'לפני המסמך הראשון צריך להשלים את פרטי העסק שמודפסים עליו: ' + miss.map(m => ({ vat_id: 'מספר עוסק / ח.פ / עמותה תקין', address: 'כתובת' })[m]).join(' ו') + '.'); e.preview = { code: 'company_details', missing: miss }; throw e; } }
   const nonprofit = NP.noVat(db, companyId); // מלכ"ר או עוסק פטור: אין מע"מ
@@ -156,7 +162,10 @@ function createDocument(db, companyId, d) {
     if (KINDS[kind].side === 'sale' && !d.number) setSequence(db, companyId, kind, Number(number) + 1);
 
     // רישום בהנהלת חשבונות (מסמך היסטורי מיובא שכבר רשום בספרים — בלי רישום כפול)
-    if (d.no_post) { audit(db, companyId, 'document.import', { id: docId, kind, number, total }); return docId; }
+    if (d.no_post) {
+      if (preStart) db.prepare(`UPDATE documents SET status = 'paid', description = ? WHERE id = ?`).run(`[לפני ${startDate.split('-').reverse().join('.')} — לתיעוד בלבד, כלול ביתרות הפתיחה]${d.description ? ' ' + d.description : ''}`, docId);
+      audit(db, companyId, 'document.import', { id: docId, kind, number, total, preStart: !!preStart }); return docId;
+    }
     const lines = journalLinesFor(db, companyId, { kind, net, vat, total, accountId, vatDeductible, isAsset: !!d.is_asset, method: d.payment_method, bankAccountId: d.bank_account_id, standalone });
     if (wht) { const pay = lines[0]; pay.debit -= wht; lines.push({ account_id: L.accountByRole(db, companyId, 'wht_received').id, debit: wht, memo: 'ניכוי מס במקור' }); db.prepare('UPDATE documents SET wht = ? WHERE id = ?').run(wht, docId); }
     const entryId = L.postEntry(db, companyId, {
@@ -171,7 +180,8 @@ function createDocument(db, companyId, d) {
     return docId;
   });
   const id = tx();
-  return { id, warnings };
+  if (preStart) warnings.push(`החשבונית מלפני ${startDate.split('-').reverse().join('.')} (תחילת הניהול בתוכנה) — נשמרה לתיעוד בלבד ולא נרשמה בספרים, כי היא כבר בתוך יתרות הפתיחה.`);
+  return { id, warnings, pre_start: !!preStart };
 }
 
 function journalLinesFor(db, companyId, { kind, net, vat, total, accountId, vatDeductible, isAsset, method, bankAccountId, standalone }) {

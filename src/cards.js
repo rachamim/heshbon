@@ -45,7 +45,7 @@ function byLast4(db, last4) {
 // אחרי שחשבונית ספק נרשמה: אם שולמה בכרטיס של ישות אחרת — רושמים את החוב ביניהן
 function onDocument(db, docId, { cardId, last4 } = {}) {
   const doc = db.prepare('SELECT * FROM documents WHERE id = ?').get(docId);
-  if (!doc || doc.kind !== 'purchase_invoice') return null;
+  if (!doc || doc.kind !== 'purchase_invoice' || !doc.entry_id) return null; // מסמך שלא נרשם בספרים (לפני תחילת הניהול) — בלי חוב
   const card = cardId ? db.prepare('SELECT * FROM cards WHERE id = ?').get(Number(cardId)) : [].concat(last4 || []).map(l => byLast4(db, l)).find(Boolean) || null;
   if (!card || card.company_id === doc.company_id) return null;
   if (db.prepare('SELECT 1 FROM cross_payments WHERE document_id = ?').get(docId)) return null;

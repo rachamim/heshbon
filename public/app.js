@@ -1673,7 +1673,7 @@ async function inboxModal(it) {
           if (d.currency && d.currency !== 'ILS') { if (!Number(d.fx_rate)) return toast('חסר שער המרה', true); body.document.currency = d.currency; body.document.fx_rate = Number(d.fx_rate); }
           else if (d.vat !== '') body.document.vat = d.vat;
         }
-        try { const r = await post(`/api/inbox/${it.id}/approve`, body); close(); toast(r.cross ? `אושר. שולם בכרטיס של ${r.cross.payer} — נרשם כחוב ביניהם.` : 'אושר'); render(); } catch (ex) { fail(ex); }
+        try { const r = await post(`/api/inbox/${it.id}/approve`, body); close(); toast(r.note ? r.note : r.cross ? `אושר. שולם בכרטיס של ${r.cross.payer} — נרשם כחוב ביניהם.` : 'אושר'); render(); } catch (ex) { fail(ex); }
       };
     }
   });

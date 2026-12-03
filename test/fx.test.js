@@ -32,3 +32,17 @@ test('חשבונית ספק ביורו: נרשמת בשקלים בלי מע"מ, 
   assert.equal(db.prepare('SELECT vat FROM documents WHERE id = ?').get(r2.id).vat, 0);
   assert.throws(() => D.createDocument(db, co, { kind: 'purchase_invoice', date: '2026-10-30', contact_name: 'x', total: 10, currency: 'EUR' }), /שער/);
 });
+
+test('חשבונית מלפני תחילת הניהול: נשמרת לתיעוד, בלי רישום בספרים', () => {
+  const db = DB.open(':memory:');
+  const np = L.createCompany(db, { name: 'עמותה', entity_type: 'nonprofit', start_date: '2026-11-01' });
+  const r0 = D.createDocument(db, np, { kind: 'purchase_invoice', date: '2026-03-01', contact_name: 'ספק', total: 100 });
+  assert.ok(!r0.pre_start); // בלי יתרות פתיחה — נרשם כרגיל
+  L.postEntry(db, np, { date: '2026-10-31', description: 'פתיחה', source: 'opening', lines: [{ account_id: L.accountByRole(db, np, 'bank').id, debit: 100 }, { account_id: L.accountByRole(db, np, 'opening').id, credit: 100 }] });
+  const r = D.createDocument(db, np, { kind: 'purchase_invoice', date: '2026-03-01', contact_name: 'ספק', total: 500 });
+  assert.ok(r.pre_start);
+  const doc = db.prepare('SELECT * FROM documents WHERE id = ?').get(r.id);
+  assert.equal(doc.entry_id, null); assert.equal(doc.status, 'paid'); assert.match(doc.description, /לתיעוד בלבד/);
+  const r2 = D.createDocument(db, np, { kind: 'purchase_invoice', date: '2026-11-05', contact_name: 'ספק', total: 500 });
+  assert.ok(db.prepare('SELECT entry_id FROM documents WHERE id = ?').get(r2.id).entry_id);
+});
