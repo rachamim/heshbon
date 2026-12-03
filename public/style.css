@@ -205,3 +205,4 @@ details summary { cursor: pointer; color: var(--muted); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 2px; }
 .chips button { border-radius: 16px; padding: 4px 10px; font-size: 13px; }
 .chips button.on { background: var(--brand); color: #fff; border-color: var(--brand); }
+.pill-bad { display: inline-block; background: #fde8e8; color: #8a1c1c; border-radius: 10px; font-size: 12px; padding: 0 7px; font-weight: bold; white-space: nowrap; }

@@ -14,7 +14,9 @@ function forCompany(db, companyId, daysBack = 7) {
   const ready = require('./inbox').list(db, { status: 'new', entity: companyId }).filter(i => i.ready).length;
   const missing = require('./missing').count(db, companyId);
   const review = require('./classify').pendingCount(db, companyId);
-  return { id: c.id, name: c.name, received, recorded, auto, matched, waiting, ready, missing, review };
+  const urgent = q(`SELECT COUNT(*) n FROM inbox_items WHERE (company_id = ? OR company_id IS NULL) AND status = 'new' AND urgent IS NOT NULL`, companyId);
+  const chk = (require('./alerts').checksDue(db, [companyId])[0] || {});
+  return { id: c.id, name: c.name, received, recorded, auto, matched, waiting, ready, missing, review, urgent, authority: chk.status || null };
 }
 
 function summary(db, { companyIds = null, daysBack = 7 } = {}) {
@@ -25,10 +27,13 @@ function summary(db, { companyIds = null, daysBack = 7 } = {}) {
 function text(rows, baseUrl = '') {
   const lines = ['סיכום השבוע בקולמוס חשבונות', ''];
   for (const r of rows) {
-    if (!r.received && !r.recorded && !r.waiting && !r.missing && !r.review) continue;
+    if (!r.received && !r.recorded && !r.waiting && !r.missing && !r.review && !r.urgent && r.authority === 'ok') continue;
     lines.push(`■ ${r.name}`);
     lines.push(`  נכנסו ${r.received} מסמכים · נרשמו ${r.recorded}${r.auto ? ` (מתוכם ${r.auto} לבד)` : ''}${r.matched ? ` · ${r.matched} תשלומים בבנק הותאמו לבד` : ''}`);
     const todo = [];
+    if (r.urgent) todo.push(`🚨 ${r.urgent} מכתבים מרשויות (עיקול / דרישת תשלום) בתיבת הקליטה`);
+    if (r.authority === 'debt') todo.push('🔴 יש חוב רשום ברשויות');
+    else if (r.authority !== 'ok' && r.authority !== undefined) todo.push('לא נבדק החודש מצב החשבון ברשויות');
     if (r.waiting) todo.push(`${r.waiting} מסמכים מחכים בתיבת הקליטה${r.ready ? ` (${r.ready} מוכנים לאישור בלחיצה)` : ''}`);
     if (r.missing) todo.push(`${r.missing} תשלומים בלי חשבונית`);
     if (r.review) todo.push(`${r.review} הוצאות לבדיקת רו"ח`);

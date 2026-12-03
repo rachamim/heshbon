@@ -25,6 +25,8 @@ function addFile(db, FILES, f) {
   const r = db.prepare(`INSERT INTO inbox_items(company_id, source, file_name, original_name, mime, size, sha1, from_addr, subject, received_at, no_ai)
     VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(f.company_id || null, f.source || 'upload', safe, f.name || safe, mimeOf(f.name, f.mime), f.buffer.length, sha1,
     f.from || null, f.subject || null, f.date || new Date().toISOString(), f.no_ai ? 1 : 0);
+  // מכתב מרשות לפי שם הקובץ / נושא המייל / השולח — דחוף מיד, גם לפני קריאה
+  try { require('./alerts').mark(db, Number(r.lastInsertRowid)); } catch { }
   return Number(r.lastInsertRowid);
 }
 
@@ -36,7 +38,7 @@ function list(db, { status = 'new', company_id, entity } = {}) {
   if (entity === 'none') where.push('i.company_id IS NULL');
   else if (entity) { where.push('i.company_id = ?'); args.push(Number(entity)); }
   return db.prepare(`SELECT i.*, c.name AS company_name FROM inbox_items i LEFT JOIN companies c ON c.id = i.company_id
-    WHERE ${where.join(' AND ')} ORDER BY i.received_at DESC, i.id DESC LIMIT 500`).all(...args)
+    WHERE ${where.join(' AND ')} ORDER BY (i.urgent IS NULL), i.received_at DESC, i.id DESC LIMIT 500`).all(...args)
     .map(r => { const x = { ...r, extracted: r.extracted ? JSON.parse(r.extracted) : null }; x.ready = C.ready(x); return x; });
 }
 
@@ -127,7 +129,10 @@ async function extract(db, FILES, AI, id) {
     if (kind === 'bill') { try { require('./bills').fromInbox(db, { ...it, company_id: company }, ex); } catch { } }
     // ממייל / ווטסאפ אישי: מה שאינו חשבונית, קבלה או הזמנה — מוסתר לבד (אפשר להחזיר בלשונית "הוסתר")
     const onlyDocs = (db.prepare(`SELECT value FROM settings WHERE key = 'inbox_only_docs'`).get() || { value: '1' }).value !== '0';
-    if (onlyDocs && ['email', 'whatsapp'].includes(it.source) && kind === 'other') db.prepare(`UPDATE inbox_items SET status = 'ignored', note = COALESCE(note, 'הוסתר לבד: לא נראה כמו חשבונית') WHERE id = ?`).run(id);
+    // מכתב מרשות (עיקול, דרישת תשלום...) — דחוף, ולעולם לא מוסתר
+    const notice = require('./alerts').noticeOf(it, ex);
+    if (notice) db.prepare('UPDATE inbox_items SET urgent = ? WHERE id = ?').run(notice, id);
+    else if (onlyDocs && ['email', 'whatsapp'].includes(it.source) && kind === 'other') db.prepare(`UPDATE inbox_items SET status = 'ignored', note = COALESCE(note, 'הוסתר לבד: לא נראה כמו חשבונית') WHERE id = ?`).run(id);
     return ex;
   } catch (e) {
     db.prepare('UPDATE inbox_items SET extract_error = ? WHERE id = ?').run(e.message, id);

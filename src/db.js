@@ -520,6 +520,7 @@ function open(file) {
   require('./classify').init(db);
   require('./missing').init(db);
   require('./donations').init(db);
+  require('./alerts').init(db);
   return db;
 }
 

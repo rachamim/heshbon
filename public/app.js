@@ -443,6 +443,21 @@ async function pageDashboard(el) {
   if ($('#mymails', el)) $('#mymails', el).onclick = async () => { try { await put('/api/me/email', { email: $('#mymailv', el).value }); state.user.email = $('#mymailv', el).value; $('#mymail', el).remove(); toast('נשמר'); } catch (ex) { fail(ex); } };
   $$('[data-go]', el).forEach(a => a.onclick = async () => { state.cid = Number(a.dataset.go); localStorage.setItem('cid', state.cid); await loadAccounts(); location.hash = '#/' + a.dataset.r; render(); });
   bindDeadlineButtons(el);
+  // מכתבים מרשויות + בדיקה חודשית של מצב החשבון ברשויות
+  try {
+    const a = await api('/api/authority');
+    const urg = a.urgent, due = a.checks.filter(c => !c.done && (!cur || all || c.id === cur));
+    if (urg.length || due.length) {
+      const box = document.createElement('div'); box.className = 'card'; box.style.cssText = 'margin-bottom:14px;border:2px solid var(--bad)'; box.dataset.alerts = '1';
+      box.innerHTML = `${urg.length ? `<div><b>🚨 מכתבים מרשויות בתיבת הקליטה</b></div>${urg.map(u => `<div class="small" style="margin-top:4px">${e(u.urgent)} · ${e(u.company_name || 'לא ברור לאיזו חברה')} · ${fmtDate((u.received_at || '').slice(0, 10))} · <a href="#/inbox">לפתוח</a></div>`).join('')}` : ''}
+        ${due.length ? `<div style="margin-top:${urg.length ? 10 : 0}px"><b>🏛 בדיקת מצב חשבון ברשויות — ${e(a.period)}</b> <span class="muted small">מע"מ, מס הכנסה, ביטוח לאומי: האם יש חוב, קביעה, דוח שלא הוגש או עיקול? (באזור האישי ברשות המסים / אצל רו"ח)</span></div>
+          ${due.map(c => `<div class="row small" style="margin-top:6px;gap:8px">${c.status === 'debt' ? '🔴' : '⚪'} <b>${e(c.name)}</b>${c.status === 'debt' ? ` — יש חוב: ${e(c.note || '')} (${e(c.checked_by || '')})` : ' — עוד לא נבדק החודש'}
+            <button class="small" data-ack-ok="${c.id}">✔ נבדק, אין חוב</button><button class="small" data-ack-debt="${c.id}">יש חוב</button></div>`).join('')}` : ''}`;
+      const h1 = el.querySelector('.row.between'); if (h1) h1.after(box); else el.prepend(box);
+      $$('[data-ack-ok]', box).forEach(b => b.onclick = async () => { try { await post(`/api/c/${b.dataset.ackOk}/authority-check`, { status: 'ok' }); toast('נרשם'); render(); } catch (ex) { fail(ex); } });
+      $$('[data-ack-debt]', box).forEach(b => b.onclick = async () => { const note = prompt('מה החוב, באיזו רשות, ומי מטפל?'); if (!note) return; try { await post(`/api/c/${b.dataset.ackDebt}/authority-check`, { status: 'debt', note }); toast('נרשם — יישאר אדום עד שיסומן "אין חוב"'); render(); } catch (ex) { fail(ex); } });
+    }
+  } catch { }
   // סיכום השבוע: מה נכנס, מה נרשם לבד ומה מחכה
   try {
     const w = await api('/api/weekly');
@@ -452,7 +467,7 @@ async function pageDashboard(el) {
     box.innerHTML = `<div class="row between"><b>📅 השבוע</b><span class="small"><a id="wksend">שלח לי עכשיו במייל</a>${state.user?.role === 'admin' ? ` · <label><input type="checkbox" id="wkon" ${w.on ? 'checked' : ''}> מייל אוטומטי ביום ראשון</label>` : ''}</span></div>
       <div class="small" style="margin-top:6px">נכנסו <b>${t.received || 0}</b> מסמכים · נרשמו <b>${t.recorded || 0}</b>${t.auto ? ` (מתוכם <b>${t.auto}</b> לבד)` : ''}${t.matched ? ` · <b>${t.matched}</b> תשלומים בבנק הותאמו לבד` : ''}</div>
       <div class="row small" style="margin-top:6px;gap:14px">${t.waiting ? `<a href="#/inbox">📥 ${t.waiting} בתיבת הקליטה${t.ready ? ` (${t.ready} מוכנים)` : ''}</a>` : ''}${t.missing ? `<a href="#/missing">🧾 ${t.missing} תשלומים בלי חשבונית</a>` : ''}${t.review ? `<a href="#/review">🔎 ${t.review} לבדיקת רו״ח</a>` : ''}${!t.waiting && !t.missing && !t.review ? 'אין מה לעשות 🎉' : ''}</div>`;
-    const h1 = el.querySelector('.row.between'); if (h1) h1.after(box); else el.prepend(box);
+    const h1 = el.querySelector('[data-alerts]') || el.querySelector('.row.between'); if (h1) h1.after(box); else el.prepend(box);
     $('#wksend', box).onclick = async () => { try { const r = await post('/api/weekly/send', {}); toast(`נשלח ל-${w.email || 'המייל שלך'}`); } catch (ex) { fail(ex); } };
     if ($('#wkon', box)) $('#wkon', box).onchange = async (ev) => { try { await put('/api/weekly', { on: ev.target.checked }); toast(ev.target.checked ? 'יישלח כל יום ראשון בבוקר' : 'המייל השבועי כובה'); } catch (ex) { fail(ex); } };
   } catch { }
@@ -1596,7 +1611,7 @@ async function pageInbox(el) {
         <td><a href="/api/inbox/${it.id}/file" target="_blank">${e((it.original_name || '').slice(0, 40))}</a></td>
         <td>${e(it.company_name || '—')}</td>
         <td>${e(INBOX_KIND[it.kind] || (it.extract_error ? '⚠ לא נקרא' : it.no_ai && !it.extracted ? '— (לא נקרא)' : ai && status === 'new' ? 'נקרא…' : '—'))}</td>
-        <td>${e(x.supplier_name || '')}${it.ready ? ' <span class="pill-ok" title="מוכן לאישור">✔ מוכן</span>' : ''}</td><td>${x.total ? money(Math.round(x.total * 100)) : ''}</td>
+        <td>${it.urgent ? `<span class="pill-bad">🚨 ${e(it.urgent)}</span> ` : ''}${e(x.supplier_name || '')}${it.ready ? ' <span class="pill-ok" title="מוכן לאישור">✔ מוכן</span>' : ''}</td><td>${x.total ? money(Math.round(x.total * 100)) : ''}</td>
         <td class="nowrap">${status === 'new' ? `<button class="primary small" data-open="${it.id}">טפל</button> <button class="small" data-ign="${it.id}">הסתר</button>`
           : it.document_id ? `<a class="small" onclick="viewDocOf(${it.company_id},${it.document_id})">ההוצאה</a>` : `<button class="small" data-res="${it.id}">החזר לטיפול</button>`}</td></tr>`; }).join('')}
       </tbody></table>` : `<div class="empty">${status === 'new' ? 'אין מסמכים שמחכים. 🎉' : 'אין כאן כלום.'}</div>`}</div>`;

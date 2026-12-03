@@ -498,6 +498,9 @@ app.get('/api/c/:cid/review', h((req) => {
   return { items: CL.reviewList(db, c, { all: req.query.all === '1' }), pending: CL.pendingCount(db, c) };
 }));
 app.post('/api/c/:cid/review/:id/account', h((req) => require('./src/classify').changeAccount(db, cid(req), Number(req.params.id), req.body.account_id, req.user.name)));
+// מכתבים מרשויות + בדיקה חודשית של מצב החשבון ברשויות
+app.get('/api/authority', h((req) => { const A = require('./src/alerts'); const checks = A.checksDue(db, allowed(req)); return { urgent: A.urgentList(db, allowed(req)), checks, period: checks[0] ? checks[0].period : null }; }));
+app.post('/api/c/:cid/authority-check', h((req) => require('./src/alerts').saveCheck(db, cid(req), { status: req.body.status, note: req.body.note }, req.user.name)));
 // סיכום שבועי: לוח הבקרה + מייל ביום ראשון
 app.get('/api/weekly', h((req) => { const W = require('./src/weekly'); const rows = W.summary(db, { companyIds: allowed(req) }); return { rows, text: W.text(rows), on: getSetting('weekly_summary') !== '0', email: req.user.email || null }; }));
 app.put('/api/weekly', h((req) => { adminOnly(req); setSetting('weekly_summary', req.body.on ? '1' : '0'); return { ok: true }; }));
