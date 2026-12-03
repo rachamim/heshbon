@@ -110,15 +110,15 @@ test('ייבוא דף בנק, הצעות שיוך ורישום', () => {
   assert.strictEqual(parsed.rows[1].amount, -2550);
   let r = B.importStatement(db, ba, parsed);
   assert.strictEqual(r.added, 3);
+  assert.strictEqual(r.matched, 1, 'התקבול מניו קונטרול נסגר לבד מול החשבונית');
   r = B.importStatement(db, ba, parsed);
   assert.strictEqual(r.added, 0, 'לא מייבא פעמיים');
   const list = B.listTxns(db, cid, { status: 'new' });
-  const inc = list.find(t => t.amount === 354000);
-  assert.strictEqual(inc.suggestion.type, 'document');
+  assert.ok(!list.find(t => t.amount === 354000));
   const fee = list.find(t => t.amount === -2550);
   assert.strictEqual(fee.suggestion.label, 'עמלות בנק');
   const res = B.autoPost(db, cid, {});
-  assert.strictEqual(res.posted, 1);
+  assert.strictEqual(res.posted, 0);
   const doc = db.prepare(`SELECT * FROM documents WHERE kind = 'sale_invoice'`).get();
   assert.strictEqual(doc.status, 'paid');
   B.postTxn(db, cid, fee.id, { account_id: fee.suggestion.account_id, learn: true, pattern: 'עמלת פעולות' });

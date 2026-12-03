@@ -106,6 +106,8 @@ const ROUTES = {
   'todo': ['מה צריך לעשות', pageTodo, '⏰'],
   'inbox': ['תיבת קליטה', pageInbox, '📥'],
   'review': ['בדיקת רו״ח', pageReview, '🔎'],
+  'missing': ['חשבוניות חסרות', pageMissing, '🧾'],
+  'donations': ['תרומות', pageDonations, '🎁'],
   'sheets': ['טבלאות אקסל', pageSheets, '📑'],
   'sales': ['הכנסות וחשבוניות', (el) => pageDocs(el, 'sale'), '🧾'],
   'expenses': ['הוצאות', (el) => pageDocs(el, 'purchase'), '🛒'],
@@ -266,8 +268,8 @@ async function renderRecover(app, key) {
 const NAV = {
   top: ['', 'todo', 'inbox'],
   groups: [
-    { key: 'income', icon: '💰', title: 'הכנסות', items: ['sales', 'proposals', 'recurring', 'contacts'] },
-    { key: 'spend', icon: '🛒', title: 'הוצאות ושכר', items: ['expenses', 'payables', 'assets', 'payroll'] },
+    { key: 'income', icon: '💰', title: 'הכנסות', items: ['sales', 'donations', 'proposals', 'recurring', 'contacts'] },
+    { key: 'spend', icon: '🛒', title: 'הוצאות ושכר', items: ['missing', 'expenses', 'payables', 'assets', 'payroll'] },
     { key: 'money', icon: '🏦', title: 'כסף', items: ['bills', 'bank', 'cashflow'] },
     { key: 'tax', icon: '🏛', title: 'רשויות ומס', items: ['optimize', 'household', 'authorities', 'vat', 'arrangements', 'ask', 'advisor'] },
     { key: 'reports', icon: '📊', title: 'דוחות', items: ['review', 'reports', 'archive', 'related', 'savings', 'journal', 'sheets'] },
@@ -277,7 +279,7 @@ const NAV = {
 const NAV_SHORT = { settings: 'הגדרות', connections: 'חיבורים', help: 'חוברת', requests: 'בקשות', clients: 'לקוחות' };
 const navOpen = () => { try { return JSON.parse(localStorage.getItem('navOpen') || '[]'); } catch { return []; } };
 function navHtml(route) {
-  const hidden = (k) => (isNP() && k === 'vat') || (k === 'household' && !state.companies.some(c => c.entity_type === 'household')) || (k === 'clients' && !(state.features?.hub === 'hub' && state.user?.role === 'admin')) || !ROUTES[k];
+  const hidden = (k) => (isNP() && k === 'vat') || (k === 'donations' && !isNP()) || (k === 'household' && !state.companies.some(c => c.entity_type === 'household')) || (k === 'clients' && !(state.features?.hub === 'hub' && state.user?.role === 'admin')) || !ROUTES[k];
   const label = (k) => (isNP() && NP_LABELS[k]) || ROUTES[k][0];
   const badge = (k) => k === 'todo' && state._overdue ? `<span class="badge">${state._overdue}</span>` : k === 'inbox' && state._inbox ? `<span class="badge">${state._inbox}</span>` : '';
   const link = (k) => `<a href="#/${k}" class="${k === route ? 'active' : ''}"><span>${ROUTES[k][2]}</span>${label(k)}${badge(k)}</a>`;
@@ -441,6 +443,19 @@ async function pageDashboard(el) {
   if ($('#mymails', el)) $('#mymails', el).onclick = async () => { try { await put('/api/me/email', { email: $('#mymailv', el).value }); state.user.email = $('#mymailv', el).value; $('#mymail', el).remove(); toast('נשמר'); } catch (ex) { fail(ex); } };
   $$('[data-go]', el).forEach(a => a.onclick = async () => { state.cid = Number(a.dataset.go); localStorage.setItem('cid', state.cid); await loadAccounts(); location.hash = '#/' + a.dataset.r; render(); });
   bindDeadlineButtons(el);
+  // סיכום השבוע: מה נכנס, מה נרשם לבד ומה מחכה
+  try {
+    const w = await api('/api/weekly');
+    const rows = w.rows.filter(r => !cur || all || r.id === cur);
+    const t = rows.reduce((a, r) => { for (const k of ['received', 'recorded', 'auto', 'matched', 'waiting', 'ready', 'missing', 'review']) a[k] = (a[k] || 0) + r[k]; return a; }, {});
+    const box = document.createElement('div'); box.className = 'card'; box.style.marginBottom = '14px';
+    box.innerHTML = `<div class="row between"><b>📅 השבוע</b><span class="small"><a id="wksend">שלח לי עכשיו במייל</a>${state.user?.role === 'admin' ? ` · <label><input type="checkbox" id="wkon" ${w.on ? 'checked' : ''}> מייל אוטומטי ביום ראשון</label>` : ''}</span></div>
+      <div class="small" style="margin-top:6px">נכנסו <b>${t.received || 0}</b> מסמכים · נרשמו <b>${t.recorded || 0}</b>${t.auto ? ` (מתוכם <b>${t.auto}</b> לבד)` : ''}${t.matched ? ` · <b>${t.matched}</b> תשלומים בבנק הותאמו לבד` : ''}</div>
+      <div class="row small" style="margin-top:6px;gap:14px">${t.waiting ? `<a href="#/inbox">📥 ${t.waiting} בתיבת הקליטה${t.ready ? ` (${t.ready} מוכנים)` : ''}</a>` : ''}${t.missing ? `<a href="#/missing">🧾 ${t.missing} תשלומים בלי חשבונית</a>` : ''}${t.review ? `<a href="#/review">🔎 ${t.review} לבדיקת רו״ח</a>` : ''}${!t.waiting && !t.missing && !t.review ? 'אין מה לעשות 🎉' : ''}</div>`;
+    const h1 = el.querySelector('.row.between'); if (h1) h1.after(box); else el.prepend(box);
+    $('#wksend', box).onclick = async () => { try { const r = await post('/api/weekly/send', {}); toast(`נשלח ל-${w.email || 'המייל שלך'}`); } catch (ex) { fail(ex); } };
+    if ($('#wkon', box)) $('#wkon', box).onchange = async (ev) => { try { await put('/api/weekly', { on: ev.target.checked }); toast(ev.target.checked ? 'יישלח כל יום ראשון בבוקר' : 'המייל השבועי כובה'); } catch (ex) { fail(ex); } };
+  } catch { }
 }
 
 function deadlineTable(list) {
@@ -666,6 +681,7 @@ async function viewDoc(id) {
         <div style="text-align:left"><b>${e(co.name)}</b><br>${co.vat_id ? `ח.פ ${e(co.vat_id)}<br>` : ''}${e(co.address || '')}<br>${e(co.phone || '')} ${e(co.email || '')}</div></div>
       <div class="row between" style="margin-bottom:14px"><div>לכבוד: <b>${e(d.contact_name)}</b>${d.contact_tax_id ? ` · ח.פ ${e(d.contact_tax_id)}` : ''}</div><div>תאריך: ${fmtDate(d.date)}</div></div>
       ${d.allocation_number ? `<div style="margin-bottom:10px">מספר הקצאה: <b>${e(d.allocation_number)}</b></div>` : ''}
+      ${d.donation && d.don_report ? `<div style="margin-bottom:10px;font-weight:bold;font-size:1.1em">פרטי התרומה דווחו לרשות המסים · מספר דיווח: ${e(d.don_report)}</div>` : ''}
       ${d.lines.length ? `<table><tr><th>פירוט</th><th>כמות</th><th>מחיר</th><th>סה"כ</th></tr>${d.lines.map(l => `<tr><td>${e(l.description)}</td><td class="num">${l.quantity}</td><td>${money(l.unit_price)}</td><td>${money(l.total)}</td></tr>`).join('')}</table>` : `<p>${e(d.description || 'תקבול')}</p>`}
       <div class="tot">${d.kind !== 'sale_receipt' ? `<div><span>סה"כ לפני מע"מ</span>${money(d.net)}</div><div><span>מע"מ ${d.vat_rate}%</span>${money(d.vat)}</div>` : ''}<div class="grand"><span>סה"כ ${d.kind === 'sale_credit' ? 'לזיכוי' : 'לתשלום'}</span>${money(d.total)}</div></div>
       ${d.wht ? `<p class="small">נוכה מס במקור: ${money(d.wht)} · התקבל בפועל: ${money(d.total - d.wht)}</p>` : ''}
@@ -1624,6 +1640,82 @@ async function inboxQuietRefresh(tok) {
 }
 
 // בדיקת רואה החשבון: כל מה שנרשם מתיבת הקליטה. משנים סעיף בלחיצה — היומן מתוקן והתוכנה לומדת
+// תרומות: קבלה לכל תרומה, ומספר הדיווח ל"תרומות ישראל" (סעיף 46)
+async function pageDonations(el) {
+  const year = new URLSearchParams(location.hash.split('?')[1] || '').get('y') || String(new Date().getFullYear());
+  const r = await api(C(`/donations?year=${year}`));
+  const admin = state.user?.role === 'admin';
+  const GOV = 'https://www.gov.il/he/service/report-public-institution-receipt-donation';
+  const unreported = r.list.filter(d => d.status !== 'cancelled' && !d.don_report).length;
+  el.innerHTML = `<div class="row between"><h1>תרומות</h1><div class="row"><button class="primary" id="dnnew">+ קבלה על תרומה</button>
+      <select id="dny">${[0, 1, 2].map(i => String(new Date().getFullYear() - i)).map(y => `<option ${y === year ? 'selected' : ''}>${y}</option>`).join('')}</select></div></div>
+    <div class="card small">${r.sec46 ? `✅ לעמותה אישור לפי סעיף 46 (בתוקף עד ${fmtDate(r.sec46_until)}). <b>כל תרומה מדווחת למערכת "תרומות ישראל" של רשות המסים</b> (חובה מ-1.1.2026), ומספר הדיווח מודפס על הקבלה עם הנוסח "פרטי התרומה דווחו לרשות המסים".<br>
+        החיבור הישיר מהתוכנה עוד לא פעיל. בינתיים מדווחים ב<a href="${GOV}" target="_blank">שירות המקוון של רשות המסים</a> ומקלידים כאן את מספר הדיווח.${unreported ? ` <b>${unreported} קבלות עוד בלי מספר דיווח.</b> <a href="${C(`/donations/csv?year=${year}`)}">⬇ רשימה לדיווח (CSV)</a>` : ''}`
+      : `ℹ לעמותה לא רשום אישור לפי סעיף 46. הקבלות כאן הן קבלות רגילות על תרומה (בלי זיכוי מס לתורם).`}
+      ${admin ? `<div class="row" style="margin-top:8px"><label>אישור סעיף 46 בתוקף עד <input type="date" id="s46" value="${e(r.sec46_until || '')}"></label><button class="small" id="s46save">שמור</button></div>` : ''}</div>
+    ${r.candidates.length ? `<div class="card"><b>כסף שנכנס לבנק ועוד לא שויך</b> <span class="muted small">— תרומה? לוחצים "🎁 זו תרומה" והקבלה נוצרת מהתנועה.</span>
+      <div class="table-wrap"><table class="tbl"><thead><tr><th>תאריך</th><th>תיאור</th><th>סכום</th><th></th></tr></thead><tbody>
+      ${r.candidates.map(t => `<tr><td>${fmtDate(t.date)}</td><td>${e(t.description || '')}</td><td class="num">${money(t.amount)}</td><td><button class="small primary" data-dtx="${t.id}" data-amt="${t.amount}" data-desc="${e(t.description || '')}">🎁 זו תרומה</button></td></tr>`).join('')}
+      </tbody></table></div></div>` : ''}
+    <div class="card">${r.list.length ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>קבלה</th><th>תאריך</th><th>תורם</th><th>ת.ז / ח.פ</th><th>סכום</th><th>אמצעי</th>${r.sec46 ? '<th>מספר דיווח</th>' : ''}<th></th></tr></thead><tbody>
+      ${r.list.map(d => `<tr class="${d.status === 'cancelled' ? 'muted' : ''}"><td>${e(d.number || '')}</td><td>${fmtDate(d.date)}</td><td>${e(d.contact_name)}</td><td>${d.contact_tax_id === '999999999' ? 'עילום שם' : d.contact_tax_id === '888888888' ? 'תושב חוץ' : e(d.contact_tax_id || '')}</td><td class="num">${money(d.total)}</td><td class="small">${e(d.pay)}</td>
+        ${r.sec46 ? `<td>${d.status === 'cancelled' ? 'בוטלה' : `<input data-rep="${d.id}" value="${e(d.don_report || '')}" placeholder="להקליד אחרי הדיווח" style="width:150px">`}</td>` : ''}
+        <td><a class="small" onclick="viewDocOf(${state.cid},${d.id})">הקבלה</a></td></tr>`).join('')}
+      </tbody></table></div>` : `<div class="empty">אין עדיין קבלות על תרומות ב-${year}.</div>`}</div>`;
+  $('#dny', el).onchange = (ev) => { location.hash = `#/donations?y=${ev.target.value}`; };
+  if ($('#s46save', el)) $('#s46save', el).onclick = async () => { try { await put(C('/donations/sec46'), { until: $('#s46', el).value || null }); toast('נשמר'); render(); } catch (ex) { fail(ex); } };
+  $$('[data-rep]', el).forEach(i => i.onchange = async () => { try { await post(C(`/donations/${i.dataset.rep}/report`), { report: i.value }); toast(i.value ? 'מספר הדיווח נשמר — יודפס על הקבלה' : 'נמחק'); } catch (ex) { fail(ex); } });
+  const donModal = (t) => modal(t ? 'קבלה על תרומה מתנועת בנק' : 'קבלה על תרומה', `<form id="dnf" class="form">
+      ${t ? `<div class="full small">${fmtDate(t.date || '')} · ${e(t.desc)} · <b>${money(t.amount)}</b></div>` : `<label class="f">תאריך<input type="date" name="date" value="${new Date().toISOString().slice(0, 10)}" required></label><label class="f">סכום ₪<input name="amount" type="number" step="0.01" required></label>`}
+      <label class="f">שם התורם<input name="donor_name" placeholder="ריק = עילום שם"></label>
+      <label class="f">ת.ז / ח.פ של התורם<input name="donor_id" inputmode="numeric" placeholder="ריק = עילום שם"></label>
+      <label class="f full"><input type="checkbox" name="foreign"> תושב חוץ (בלי ת.ז ישראלית)</label>
+      <label class="f full">איך שולם<select name="pay_code">${Object.entries(r.pay).map(([k, v]) => `<option value="${k}" ${k === (t ? '04' : '01') ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      <div class="full muted small">לזיכוי מס התורם צריך שם ומספר זהות. ${r.sec46 ? 'אחרי ההפקה — לדווח ל"תרומות ישראל" ולהקליד כאן את מספר הדיווח.' : ''}</div></form>
+      <div class="actions"><button class="primary" id="dnok">הפק קבלה</button><button data-close>ביטול</button></div>`, { onOpen: (m, close) => {
+      $('#dnok', m).onclick = async () => { const f = formData($('#dnf', m)); const body = { donor_name: f.donor_name, donor_id: f.foreign ? '888888888' : f.donor_id, pay_code: f.pay_code };
+        if (t) body.txn_id = t.id; else { body.date = f.date; body.amount = f.amount; }
+        try { await post(C('/donations'), body); close(); toast('הקבלה הופקה'); render(); } catch (ex) { fail(ex); } };
+    } });
+  $('#dnnew', el).onclick = () => donModal(null);
+  $$('[data-dtx]', el).forEach(b => b.onclick = () => { const row = r.candidates.find(c => c.id == b.dataset.dtx); donModal({ id: row.id, date: row.date, amount: row.amount, desc: row.description || '' }); });
+}
+
+// חשבוניות חסרות: חיוב בבנק / באשראי בלי חשבונית ← בקשה מהספק בלחיצה
+async function pageMissing(el) {
+  const all = (location.hash.split('?')[1] || '').includes('all=1');
+  const r = await api(C(`/missing${all ? '?all=1' : ''}`));
+  const open = r.list.filter(x => !x.in_inbox && x.ack !== 'requested' && x.ack !== 'none');
+  const sum = open.reduce((s, x) => s + x.amount, 0);
+  el.innerHTML = `<div class="row between"><h1>חשבוניות חסרות</h1>
+      <div class="row"><a class="btn ${all ? '' : 'primary'}" href="#/missing">חסרות</a><a class="btn ${all ? 'primary' : ''}" href="#/missing?all=1">כולל מה שסימנתי</a></div></div>
+    <div class="alert info small">כאן כל תשלום מהבנק או מכרטיס האשראי שאין עליו חשבונית. רואה החשבון יצטרך חשבונית על כל אחד. לוחצים "בקש חשבונית" — נפתח מייל מוכן לספק, ונשלח רק כשלוחצים "שלח". כשהחשבונית מגיעה לתיבת הקליטה ומאושרת — התשלום נסגר מולה לבד.</div>
+    ${open.length ? `<div class="alert warn">${open.length} תשלומים בלי חשבונית · ${money(sum)}</div>` : ''}
+    <div class="card">${r.list.length ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>תאריך</th><th>מאיפה</th><th>תיאור</th><th>סכום</th><th>ספק</th><th>מצב</th><th></th></tr></thead><tbody>
+      ${r.list.map(x => `<tr>
+        <td>${fmtDate(x.date)}</td><td class="small">${x.bank_kind === 'credit_card' ? '💳' : '🏦'} ${e(x.bank_name)}</td><td>${e(x.description || '')}</td><td class="num">${money(x.amount)}</td>
+        <td>${e(x.supplier || '')}</td>
+        <td class="small">${x.in_inbox ? `<a href="#/inbox">📥 כנראה כבר בתיבת הקליטה</a>` : x.ack === 'requested' ? `✉ ביקשנו ${fmtDate((x.ack_at || '').slice(0, 10))}${x.to_addr ? ` (${e(x.to_addr)})` : ''}` : x.ack === 'none' ? 'לא צריך חשבונית' : '<b>חסרה</b>'}</td>
+        <td class="nowrap">${x.in_inbox ? '' : `<button class="small primary" data-req="${x.id}">✉ בקש חשבונית</button> `}${x.ack === 'none' ? `<button class="small" data-unack="${x.id}">החזר</button>` : `<button class="small" data-none="${x.id}" title="למשל: תרומה, קנס, העברה לחשבון אחר">לא צריך</button>`}</td></tr>`).join('')}
+      </tbody></table></div>` : '<div class="empty">אין תשלומים בלי חשבונית. 🎉 (כדי שזה יעבוד צריך לייבא תנועות בנק ואשראי בדף "בנק")</div>'}</div>`;
+  $$('[data-none]', el).forEach(b => b.onclick = async () => { try { await post(C(`/missing/${b.dataset.none}/ack`), { state: 'none' }); render(); } catch (ex) { fail(ex); } });
+  $$('[data-unack]', el).forEach(b => b.onclick = async () => { try { await post(C(`/missing/${b.dataset.unack}/ack`), { state: null }); render(); } catch (ex) { fail(ex); } });
+  $$('[data-req]', el).forEach(b => b.onclick = async () => {
+    try {
+      const d = await api(C(`/missing/${b.dataset.req}/request`));
+      modal('בקשת חשבונית מהספק', `<form id="rqf" class="form">
+        <label class="f full">למי (מייל הספק)<input name="to" type="email" required value="${e(d.to)}" placeholder="billing@supplier.co.il"></label>
+        <label class="f full">נושא<input name="subject" value="${e(d.subject)}"></label>
+        <label class="f full">הודעה<textarea name="text" rows="9">${e(d.text)}</textarea></label>
+        <div class="full muted small">נשלח מתיבת המייל שמחוברת בתוכנה. אם אין — ייפתח המייל במחשב שלך.</div></form>
+        <div class="actions"><button class="primary" id="rqsend">שלח</button><button data-close>ביטול</button></div>`, { onOpen: (m, close) => {
+        $('#rqsend', m).onclick = async () => { const f = formData($('#rqf', m)); if (!f.to) return toast('חסר מייל של הספק', true);
+          try { const x = await post(C(`/missing/${b.dataset.req}/request`), f); if (x.mailto) { location.href = x.mailto; await post(C(`/missing/${b.dataset.req}/ack`), { state: 'requested' }); } close(); toast(x.sent ? 'הבקשה נשלחה' : 'נפתח מייל במחשב — שלח משם'); render(); } catch (ex) { fail(ex); } };
+      } });
+    } catch (ex) { fail(ex); }
+  });
+}
+
 async function pageReview(el) {
   const q = new URLSearchParams(location.hash.split('?')[1] || '');
   const all = q.get('all') === '1';

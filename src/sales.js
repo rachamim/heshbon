@@ -99,7 +99,7 @@ table{width:100%;border-collapse:collapse;margin:14px 0}th,td{border-bottom:1px 
 <div class="hd"><div>${s.logo ? `<img src="${esc(s.logo)}" style="max-height:60px;max-width:180px"><br>` : ''}<b>${esc(co.name)}</b><br>${co.vat_id ? `ח.פ ${esc(co.vat_id)}<br>` : ''}${esc(co.address || '')}<br>${esc(co.phone || '')} ${esc(co.email || '')}</div>
 <div style="text-align:left"><div class="t">${esc(d.label)} ${esc(d.number || '')}</div><div class="muted">${d.source === 'doc' ? 'העתק נאמן למקור' : ''}</div><div>תאריך: ${esc(d.date)}</div>${d.due_date ? `<div>לתשלום עד: ${esc(d.due_date)}</div>` : ''}${d.valid_until ? `<div>בתוקף עד: ${esc(d.valid_until)}</div>` : ''}</div></div>
 <div>לכבוד: <b>${esc(d.contact_name || '')}</b>${d.contact_tax_id ? ` · ח.פ ${esc(d.contact_tax_id)}` : ''}</div>
-${d.allocation_number ? `<div>מספר הקצאה: <b>${esc(d.allocation_number)}</b></div>` : ''}
+${d.allocation_number ? `<div>מספר הקצאה: <b>${esc(d.allocation_number)}</b></div>` : ''}${d.donation && d.don_report ? `<div style="font-weight:bold;font-size:1.1em">פרטי התרומה דווחו לרשות המסים · מספר דיווח: ${esc(d.don_report)}</div>` : ''}
 ${d.lines.length ? `<table><tr><th>פירוט</th><th>כמות</th><th>מחיר</th><th>סה"כ</th></tr>${d.lines.map(l => `<tr><td>${esc(l.description)}</td><td>${esc(l.quantity)}</td><td>${ag(l.unit_price)}</td><td>${ag(l.total)}</td></tr>`).join('')}</table>` : `<p>${esc(d.description || '')}</p>`}
 <div class="tot">${d.kind !== 'sale_receipt' ? `<div><span>לפני מע"מ</span><span>${ag(d.net)} ₪</span></div><div><span>מע"מ ${esc(d.vat_rate)}%</span><span>${ag(d.vat)} ₪</span></div>` : ''}<div class="g"><span>סה"כ</span><span>${ag(d.total)} ₪</span></div></div>
 ${d.description && d.lines.length ? `<p class="muted">${esc(d.description)}</p>` : ''}

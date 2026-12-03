@@ -186,7 +186,9 @@ function approve(db, id, body) {
       .run(companyId, kind, docId, body.note || null, id);
     return { ok: true, document_id: docId, cross, note: typeof preStartMsg !== 'undefined' ? preStartMsg : null };
   });
-  return tx();
+  const out = tx();
+  if (out.document_id) { try { require('./missing').autoMatch(db, companyId); } catch { } }
+  return out;
 }
 
 // "אשר את כל המוכנים": ספקים מוכרים וסיווג בטוח — בלחיצה אחת. מה שנכשל נשאר בתיבה

@@ -137,7 +137,9 @@ function importStatement(db, bankAccountId, parsed, batch) {
   });
   tx();
   audit(db, ba.company_id, 'bank.import', { bankAccountId, added, skipped });
-  return { added, skipped };
+  // תנועות שתואמות בבירור חשבונית שאושרה — נסגרות לבד
+  let matched = 0; try { matched = require('./missing').autoMatch(db, ba.company_id); } catch { }
+  return { added, skipped, matched };
 }
 
 // כללים מובנים לזיהוי תנועות נפוצות
@@ -275,6 +277,7 @@ function autoPost(db, companyId, { bankAccountId } = {}) {
 function unpostTxn(db, companyId, txnId) {
   const t = db.prepare(`SELECT bt.*, ba.company_id FROM bank_txns bt JOIN bank_accounts ba ON ba.id = bt.bank_account_id WHERE bt.id = ?`).get(txnId);
   if (!t || t.company_id !== companyId) throw L.httpErr(404, 'תנועה לא נמצאה');
+  if (t.document_id && db.prepare('SELECT 1 FROM documents WHERE id = ? AND from_txn = ?').get(t.document_id, t.id)) throw L.httpErr(400, 'התנועה נסגרה מול קבלה על תרומה. כדי לבטל — בטל את הקבלה.');
   const tx = db.transaction(() => {
     if (t.entry_id) L.deleteEntry(db, t.entry_id);
     if (t.document_id) {

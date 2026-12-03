@@ -498,6 +498,46 @@ app.get('/api/c/:cid/review', h((req) => {
   return { items: CL.reviewList(db, c, { all: req.query.all === '1' }), pending: CL.pendingCount(db, c) };
 }));
 app.post('/api/c/:cid/review/:id/account', h((req) => require('./src/classify').changeAccount(db, cid(req), Number(req.params.id), req.body.account_id, req.user.name)));
+// סיכום שבועי: לוח הבקרה + מייל ביום ראשון
+app.get('/api/weekly', h((req) => { const W = require('./src/weekly'); const rows = W.summary(db, { companyIds: allowed(req) }); return { rows, text: W.text(rows), on: getSetting('weekly_summary') !== '0', email: req.user.email || null }; }));
+app.put('/api/weekly', h((req) => { adminOnly(req); setSetting('weekly_summary', req.body.on ? '1' : '0'); return { ok: true }; }));
+app.post('/api/weekly/send', h(async (req) => { const n = await app.sendWeekly({ onlyUser: req.user.id }); if (!n) throw L.httpErr(400, 'לא נשלח: צריך מייל מחובר בדף "חיבורים" ומייל רשום אצלך (הגדרות ← משתמשים)'); return { sent: n }; }));
+app.sendWeekly = async ({ onlyUser = null } = {}) => {
+  const W = require('./src/weekly');
+  const conn = db.prepare(`SELECT * FROM connections WHERE type = 'imap' AND active = 1 ORDER BY id LIMIT 1`).get(); if (!conn) return 0;
+  const cfg = MAIL.cfgOf(conn); const t = await MAIL.smtpTransport(cfg);
+  const base = process.env.PUBLIC_URL || getSetting('public_base') || '';
+  let n = 0;
+  for (const u of W.recipients(db)) {
+    if (onlyUser && u.id !== onlyUser) continue;
+    try { await t.sendMail({ from: cfg.user, to: u.email, subject: 'קולמוס חשבונות — סיכום השבוע', text: W.text(W.summary(db, { companyIds: u.ids }), base) }); n++; } catch (e) { console.error('סיכום שבועי נכשל:', e.message); }
+  }
+  return n;
+};
+// קבלות על תרומות (עמותה, סעיף 46)
+app.get('/api/c/:cid/donations', h((req) => { const DN = require('./src/donations'); const c = cid(req); const co = db.prepare('SELECT sec46_until FROM companies WHERE id = ?').get(c);
+  return { list: DN.list(db, c, { year: req.query.year }), candidates: DN.candidates(db, c), sec46: DN.sec46(db, c), sec46_until: co.sec46_until, pay: DN.PAY }; }));
+app.post('/api/c/:cid/donations', h((req) => require('./src/donations').create(db, cid(req), req.body)));
+app.post('/api/c/:cid/donations/:id/report', h((req) => require('./src/donations').setReport(db, cid(req), req.params.id, req.body.report)));
+app.put('/api/c/:cid/donations/sec46', h((req) => { adminOnly(req); const c = cid(req); const v = req.body.until || null; if (v && !L.validDate(v)) throw L.httpErr(400, 'תאריך לא תקין'); db.prepare('UPDATE companies SET sec46_until = ? WHERE id = ?').run(v, c); DB.audit(db, c, 'donation.sec46', { until: v }); return { ok: true }; }));
+app.get('/api/c/:cid/donations/csv', (req, res) => { try { const c = cid(req); res.setHeader('Content-Disposition', `attachment; filename="donations-${req.query.year || 'year'}.csv"`); res.type('text/csv').send(require('./src/donations').csv(db, c, req.query.year)); } catch (e) { res.status(e.status || 500).send(e.message); } });
+// חשבוניות חסרות: חיובים בלי חשבונית, ובקשה מהספק
+app.get('/api/c/:cid/missing', h((req) => { const M = require('./src/missing'); return { list: M.list(db, cid(req), { includeAck: req.query.all === '1' }) }; }));
+app.post('/api/c/:cid/missing/:txn/ack', h((req) => { require('./src/missing').ack(db, cid(req), req.params.txn, req.body.state || null, { note: req.body.note }); return { ok: true }; }));
+app.get('/api/c/:cid/missing/:txn/request', h((req) => require('./src/missing').requestText(db, cid(req), req.params.txn)));
+app.post('/api/c/:cid/missing/:txn/request', h(async (req) => {
+  const c = cid(req); const M = require('./src/missing');
+  const to = String(req.body.to || '').trim(); if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw L.httpErr(400, 'כתובת מייל לא תקינה');
+  const d = M.requestText(db, c, req.params.txn);
+  const subject = String(req.body.subject || d.subject).slice(0, 200), text = String(req.body.text || d.text).slice(0, 5000);
+  const conn = db.prepare(`SELECT * FROM connections WHERE type = 'imap' AND active = 1 ORDER BY id LIMIT 1`).get();
+  if (!conn) return { sent: false, mailto: `mailto:${to}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}` };
+  const cfg = MAIL.cfgOf(conn); const t = await MAIL.smtpTransport(cfg);
+  await t.sendMail({ from: cfg.user, to, subject, text });
+  M.ack(db, c, req.params.txn, 'requested', { to });
+  DB.audit(db, c, 'missing.request', { txn: Number(req.params.txn), to });
+  return { sent: true };
+}));
 app.post('/api/c/:cid/review/ok', h((req) => ({ done: require('./src/classify').markReviewed(db, cid(req), (req.body && req.body.ids) || [], req.user.name) })));
 app.post('/api/inbox/read-all', h((req) => {
     if (!AI.enabled()) throw L.httpErr(400, 'קריאה אוטומטית לא מופעלת. מוסיפים מפתח בדף "חיבורים".');
@@ -946,7 +986,10 @@ app.post('/api/inbox/read-all', h((req) => {
     let lastDay = null;
     // מרכז לקוחות: דופק, בקשות שלא הגיעו, תשובות ומתגים — אחרי ההפעלה וכל 3 שעות
     { const hs = () => require('./src/hub').sync(db, process.env.PUBLIC_URL || getSetting('public_base') || '').catch(() => { }); setTimeout(hs, 20000); setInterval(hs, 3 * 3600e3); }
-    setInterval(() => { const now = new Date(Date.now() + 2 * 3600e3); const day = now.toISOString().slice(0, 10); if (now.getUTCHours() >= 8 && day !== lastDay) { lastDay = day; app.salesDaily(); } }, 15 * 60 * 1000);
+    setInterval(() => { const now = new Date(Date.now() + 2 * 3600e3); const day = now.toISOString().slice(0, 10); if (now.getUTCHours() >= 8 && day !== lastDay) { lastDay = day; app.salesDaily(); }
+      // סיכום שבועי: יום ראשון בבוקר, פעם אחת (נשמר — גם אחרי הפעלה מחדש)
+      try { if (getSetting('weekly_summary') !== '0' && require('./src/weekly').due(now, getSetting('weekly_last'))) { setSetting('weekly_last', day); app.sendWeekly().catch(() => { }); } } catch { }
+    }, 15 * 60 * 1000);
     // תיקיית הקליטה נבדקת כל 2 דקות
     const ftick = () => { try { const r = FOLD.scan(db, FILES); if (r.documents) IN.extractPending(db, FILES, AI).catch(() => { }); } catch { } };
     if (process.env.HESHBON_BASE) { setTimeout(ftick, 5000); setInterval(ftick, 2 * 60 * 1000); }
