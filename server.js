@@ -566,6 +566,8 @@ function createApp(db) {
   // דוח רבעוני "מי חייב למי"
   app.get('/api/related/quarter', h((req) => RL.quarterReport(db, { to: req.query.to })));
   app.get('/api/related/quarter/print', (req, res) => { try { res.type('html').send(RL.quarterHtml(db, { to: req.query.to })); } catch (e) { res.status(e.status || 500).send(e.message); } });
+  // מטבע חוץ: שער יציג של בנק ישראל לתאריך
+  app.get('/api/fx', h(async (req) => require('./src/fx').rate(db, req.query.currency, req.query.date)));
   // כרטיסי אשראי: של מי כל כרטיס (לרישום הלוואת בעלים אוטומטית)
   const CARDS = require('./src/cards');
   app.get('/api/cards', h(() => ({ cards: CARDS.list(db), cross: CARDS.listCross(db), detected: CARDS.detect(db), job: CARDS.job })));

@@ -460,7 +460,7 @@ function open(file) {
   if (!fCols.includes('wht_offset')) db.exec('ALTER TABLE filings ADD COLUMN wht_offset INTEGER NOT NULL DEFAULT 0');
   const ctCols = db.prepare('PRAGMA table_info(contacts)').all().map(c => c.name);
   for (const [c, t] of [['wht_rate', 'REAL'], ['wht_valid_until', 'TEXT']]) if (!ctCols.includes(c)) db.exec(`ALTER TABLE contacts ADD COLUMN ${c} ${t}`);
-  for (const [c, t] of [['wht', 'INTEGER NOT NULL DEFAULT 0'], ['ref_doc_id', 'INTEGER'], ['cancel_reason', 'TEXT'], ['cancelled_at', 'TEXT'], ['is_opening', 'INTEGER NOT NULL DEFAULT 0']]) if (!docCols.includes(c)) db.exec(`ALTER TABLE documents ADD COLUMN ${c} ${t}`);
+  for (const [c, t] of [['currency', 'TEXT'], ['fx_rate', 'REAL'], ['total_fx', 'INTEGER'], ['wht', 'INTEGER NOT NULL DEFAULT 0'], ['ref_doc_id', 'INTEGER'], ['cancel_reason', 'TEXT'], ['cancelled_at', 'TEXT'], ['is_opening', 'INTEGER NOT NULL DEFAULT 0']]) if (!docCols.includes(c)) db.exec(`ALTER TABLE documents ADD COLUMN ${c} ${t}`);
   if (!docCols.includes('invoice_link')) db.exec('ALTER TABLE documents ADD COLUMN invoice_link INTEGER NOT NULL DEFAULT 0');
   if (!docCols.includes('reminders')) db.exec('ALTER TABLE documents ADD COLUMN reminders INTEGER NOT NULL DEFAULT 0');
   // משק בית: מי בעל הבית (צד קשור מסוג אדם) — כדי שחוב בין משק הבית לחברה יירשם מול האדם

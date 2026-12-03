@@ -62,6 +62,8 @@ function createDocument(db, companyId, d) {
   if (!KINDS[kind]) throw L.httpErr(400, 'סוג מסמך לא מוכר');
   if (!d.date || !L.validDate(d.date)) throw L.httpErr(400, 'חובה תאריך תקין');
   const NP = require('./nonprofit'); NP.checkDocument(db, companyId, kind);
+  // חשבונית ספק במטבע חוץ: ממירים לשקלים לפי השער שנבחר (שער יציג), ושומרים את הסכום המקורי
+  const fx = KINDS[kind].side === 'purchase' ? require('./fx').convertDoc(d) : null;
   if (KINDS[kind].side === 'sale' && !d.no_post) { const miss = L.issuerMissing(db, companyId);
     if (miss.length) { const e = L.httpErr(400, 'לפני המסמך הראשון צריך להשלים את פרטי העסק שמודפסים עליו: ' + miss.map(m => ({ vat_id: 'מספר עוסק / ח.פ / עמותה תקין', address: 'כתובת' })[m]).join(' ו') + '.'); e.preview = { code: 'company_details', missing: miss }; throw e; } }
   const nonprofit = NP.noVat(db, companyId); // מלכ"ר או עוסק פטור: אין מע"מ
@@ -140,6 +142,7 @@ function createDocument(db, companyId, d) {
       ['sale_invoice_receipt', 'sale_receipt'].includes(kind) ? 'paid' : 'open',
       ['sale_invoice_receipt', 'sale_receipt'].includes(kind) ? total : 0);
     const docId = Number(r.lastInsertRowid);
+    if (fx) db.prepare('UPDATE documents SET currency = ?, fx_rate = ?, total_fx = ? WHERE id = ?').run(fx.currency, fx.fx_rate, fx.total_fx, docId);
     if (d.project || d.invoice_id) db.prepare('UPDATE documents SET project = ?, invoice_link = ? WHERE id = ?').run(d.project ? String(d.project).trim() : null, kind === 'sale_receipt' && d.invoice_id ? 1 : 0, docId);
     // חשבון ספק ← מתויק לבד לרכב / לנכס / לחשבון הקבוע שלו
     if (KINDS[kind].side === 'purchase') { try { const A = require('./assets'); A.ensure(db); if (d.asset_id) A.linkDoc(db, companyId, docId, Number(d.asset_id)); else A.autoLink(db, companyId, docId); } catch { } }

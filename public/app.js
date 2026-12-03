@@ -509,7 +509,7 @@ async function pageDocs(el, side) {
     <div class="card"><div class="row" style="margin-bottom:10px"><input id="q" placeholder="חיפוש לפי שם, מספר או תיאור" value="${e(q)}" style="width:300px"><button id="qs">חפש</button></div>
     ${docs.length ? `<div class="table-wrap"><table><tr><th>תאריך</th><th>סוג</th><th>מספר</th><th>${sale ? (isNP() ? 'משלם' : 'לקוח') : 'ספק'}</th><th>תיאור</th><th>לפני מע"מ</th><th>מע"מ</th><th>סה"כ</th><th>מצב</th></tr>
       ${docs.map(d => `<tr class="click" data-id="${d.id}"><td>${fmtDate(d.date)}</td><td>${e(d.kind_label)}</td><td>${e(d.number || '')}</td><td>${e(d.contact_name || '')}</td><td class="small">${e(d.description || '')}${d.project ? ` <span class="pill">${e(d.project)}</span>` : ''}</td>
-        <td>${money(d.net)}</td><td>${money(d.vat)}</td><td>${money(d.total)}</td>
+        <td>${money(d.net)}</td><td>${money(d.vat)}</td><td>${money(d.total)}${d.currency && d.currency !== 'ILS' ? `<div class="small muted" dir="ltr">${(d.total_fx / 100).toLocaleString('he-IL', { minimumFractionDigits: 2 })} ${e(d.currency)} × ${d.fx_rate}</div>` : ''}</td>
         <td>${d.status === 'cancelled' ? '<span class="pill bad">מבוטל</span>' : d.status === 'paid' ? '<span class="pill ok">שולם</span>' : ['sale_invoice', 'purchase_invoice'].includes(d.kind) ? (d.due_date && d.due_date < today() ? `<span class="pill bad">באיחור מ-${fmtDate(d.due_date)}</span>` : `<span class="pill warn">פתוח${d.due_date ? ' עד ' + fmtDate(d.due_date) : ''} ${d.paid_amount ? '(שולם חלקית)' : ''}</span>`) : ''}${d.sent_at ? ' <span title="נשלח ללקוח">📤</span>' : ''}
         ${d.kind.startsWith('sale_invoice') && d.net > 500000 && !d.allocation_number ? '<span class="pill bad">חסר מספר הקצאה?</span>' : ''}${d.file_name ? ' 📎' : ''}</td></tr>`).join('')}</table></div>`
       : `<div class="empty">אין עדיין מסמכים.${sale ? '' : ' לחץ "קליטת חשבונית ספק" כדי להתחיל.'}</div>`}</div>`;
@@ -673,7 +673,7 @@ async function viewDoc(id) {
       ${d.description && d.lines.length ? `<p class="small">${e(d.description)}</p>` : ''}
       <p class="hint" style="margin-top:30px">מסמך ממוחשב</p></div>`
     : `<div class="grid c3"><div class="stat">ספק<b style="direction:rtl">${e(d.contact_name)}</b></div><div class="stat">תאריך<b>${fmtDate(d.date)}</b></div><div class="stat">מספר<b>${e(d.number || '—')}</b></div>
-      <div class="stat">לפני מע"מ<b>${money(d.net)}</b></div><div class="stat">מע"מ (${d.vat_deductible_pct}% מקוזז)<b>${money(d.vat)}</b></div><div class="stat">סה"כ<b>${money(d.total)}</b></div></div>
+      <div class="stat">לפני מע"מ<b>${money(d.net)}</b></div><div class="stat">מע"מ (${d.vat_deductible_pct}% מקוזז)<b>${money(d.vat)}</b></div><div class="stat">סה"כ<b>${money(d.total)}</b>${d.currency && d.currency !== 'ILS' ? `<div class="small muted" dir="ltr">${(d.total_fx / 100).toLocaleString('he-IL', { minimumFractionDigits: 2 })} ${e(d.currency)} × ${d.fx_rate}</div>` : ''}</div></div>
       <p>${e(d.description || '')}</p>${d.file_name ? `<p><a href="${C(`/documents/${d.id}/file`)}" target="_blank">📎 פתח את קובץ החשבונית</a></p>` : ''}
       <div class="row small no-print" id="dasset"></div>`;
   modal(d.kind_label, body + `<div class="actions no-print">${sale && d.status !== 'cancelled' ? '<button class="primary" id="dsend">📤 שלח ללקוח</button>' : ''}${sale ? '<button onclick="window.print()">🖨 הדפסה / PDF</button>' : ''}
@@ -1628,8 +1628,11 @@ async function inboxModal(it) {
         <label class="f">ח.פ ספק<input name="contact_tax_id" value="${e(x.supplier_tax_id)}"></label>
         <label class="f">תאריך<input type="date" name="date" value="${e(x.date || (it.received_at || '').slice(0, 10))}"></label>
         <label class="f">מספר חשבונית<input name="number" value="${e(x.invoice_number)}"></label>
-        <label class="f">סכום כולל מע"מ<input name="total" type="number" step="0.01" value="${e(x.total)}"></label>
-        <label class="f">מתוכו מע"מ<input name="vat" type="number" step="0.01" value="${e(x.vat)}"></label>
+        <label class="f">מטבע<select name="currency">${['ILS', 'USD', 'EUR', 'GBP', 'CHF', 'JPY', 'CAD', 'AUD'].map(c => `<option value="${c}" ${(String(x.currency || 'ILS').toUpperCase() === c) ? 'selected' : ''}>${c === 'ILS' ? '₪ שקל' : c}</option>`).join('')}</select></label>
+        <label class="f fxrow">שער יציג<input name="fx_rate" type="number" step="0.0001" inputmode="decimal"><span class="hint" id="fxinfo"></span></label>
+        <label class="f"><span id="totlbl">סכום כולל מע"מ</span><input name="total" type="number" step="0.01" value="${e(x.total)}"></label>
+        <label class="f vatrow">מתוכו מע"מ<input name="vat" type="number" step="0.01" value="${e(x.vat)}"></label>
+        <div class="full small fxrow" id="fxils"></div>
         <label class="f full">סוג ההוצאה<select name="account_id">${accOpts(x.account_id)}</select></label>
         <label class="f">קיזוז מע"מ<select name="vat_deductible_pct">${VAT_DED.map(([v, l]) => `<option value="${v}" ${Number(v) === Number(x.vat_deductible_pct ?? 100) ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <label class="f">מספר הקצאה<input name="allocation_number" value="${e(x.allocation_number)}"></label>
@@ -1645,6 +1648,18 @@ async function inboxModal(it) {
       const f = $('#xf', m);
       const sync = () => { $('#docfields', m).style.display = ['purchase_invoice', 'purchase_credit'].includes(f.kind.value) ? '' : 'none'; $('#ok', m).textContent = ['purchase_invoice', 'purchase_credit'].includes(f.kind.value) ? 'אשר ורשום הוצאה' : f.kind.value === 'bill' ? 'אשר והעבר למרכז התשלומים' : 'אשר ושמור בארכיון'; if (f.card_id) f.card_id.closest('label').style.display = f.kind.value === 'purchase_invoice' ? '' : 'none'; };
       f.kind.onchange = sync; sync();
+      // מטבע חוץ: שער יציג מבנק ישראל לתאריך החשבונית, והסכום בשקלים
+      const fxShow = () => { const cur = f.currency.value; const foreign = cur !== 'ILS';
+        $$('.fxrow', m).forEach(x => x.style.display = foreign ? '' : 'none'); $('.vatrow', m).style.display = foreign ? 'none' : '';
+        $('#totlbl', m).textContent = foreign ? `סכום ב-${cur}` : 'סכום כולל מע"מ';
+        const t = Number(f.total.value), r = Number(f.fx_rate.value);
+        $('#fxils', m).innerHTML = foreign && t && r ? `= <b>${money(Math.round(t * r * 100))}</b> לפי שער ${r} · חשבונית מחו"ל — בלי מע"מ ישראלי` : ''; };
+      const fxLoad = async () => { if (f.currency.value === 'ILS') return fxShow(); if (!f.date.value) return fxShow();
+        $('#fxinfo', m).textContent = 'מביא שער…';
+        try { const r = await api(`/api/fx?currency=${f.currency.value}&date=${f.date.value}`); f.fx_rate.value = r.rate; $('#fxinfo', m).textContent = `שער יציג ${fmtDate(r.date)} · בנק ישראל`; }
+        catch (ex) { $('#fxinfo', m).textContent = 'לא הצלחתי להביא שער — אפשר להקליד ידנית'; }
+        fxShow(); };
+      f.currency.onchange = fxLoad; f.date.addEventListener('change', fxLoad); f.total.addEventListener('input', fxShow); f.fx_rate.addEventListener('input', fxShow); fxLoad();
       f.company_id.onchange = async () => { companyId = Number(f.company_id.value); accounts = companyId ? await accFor(companyId) : []; f.account_id.innerHTML = accOpts(null); };
       if ($('#reread', m)) $('#reread', m).onclick = async () => { try { await post(`/api/inbox/${it.id}/extract`); close(); toast('נקרא מחדש'); render(); } catch (ex) { fail(ex); } };
       $('#ok', m).onclick = async () => {
@@ -1655,7 +1670,8 @@ async function inboxModal(it) {
           if (!d.contact_name || !d.total || !d.account_id || !d.date) return toast('מלא ספק, תאריך, סכום וסוג הוצאה', true);
           body.document = { contact_name: d.contact_name, contact_tax_id: d.contact_tax_id, date: d.date, number: d.number, total: d.total, account_id: d.account_id,
             vat_deductible_pct: d.vat_deductible_pct, allocation_number: d.allocation_number, description: d.description || d.note };
-          if (d.vat !== '') body.document.vat = d.vat;
+          if (d.currency && d.currency !== 'ILS') { if (!Number(d.fx_rate)) return toast('חסר שער המרה', true); body.document.currency = d.currency; body.document.fx_rate = Number(d.fx_rate); }
+          else if (d.vat !== '') body.document.vat = d.vat;
         }
         try { const r = await post(`/api/inbox/${it.id}/approve`, body); close(); toast(r.cross ? `אושר. שולם בכרטיס של ${r.cross.payer} — נרשם כחוב ביניהם.` : 'אושר'); render(); } catch (ex) { fail(ex); }
       };
