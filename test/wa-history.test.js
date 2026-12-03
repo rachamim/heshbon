@@ -34,3 +34,28 @@ test('היסטוריית ווטסאפ', async () => {
   s = WA.historyStats(db);
   assert.equal(s.done, 2); assert.equal(s.pending, 0);
 });
+
+test('כמה מספרי ווטסאפ: צ\'אטים והגדרות נפרדים לכל מספר', async () => {
+  const db = DB.open(':memory:');
+  const FILES = fs.mkdtempSync(path.join(os.tmpdir(), 'wa2-'));
+  WA._setDownload(async () => Buffer.from('x' + Math.random()));
+  WA.resume({ db, FILES, AI: null, dir: path.join(FILES, 'auth') });
+  WA.saveSettings(db, { histSince: '2026-01-01', pdfFromAll: false });
+  const n2 = WA.addNumber(db, 'הטלפון של טלי');
+  WA.saveSettings(db, { histSince: '2026-01-01', pdfFromAll: false }, n2);
+  assert.deepEqual(WA.ids(db), ['main', n2]);
+  assert.equal(WA.settings(db, n2).label, 'הטלפון של טלי');
+  const ts = Date.parse('2026-05-01') / 1000; const key = Buffer.from([1]);
+  const msg = (id) => ({ key: { remoteJid: 'c@s.whatsapp.net', id }, messageTimestamp: ts, message: { imageMessage: { mimetype: 'image/jpeg', mediaKey: key } } });
+  WA.onHistory({ messages: [msg('a')] }, 'main');
+  WA.onHistory({ messages: [msg('b')] }, n2);
+  assert.equal(WA.seen(db, 'main').length, 1); assert.equal(WA.seen(db, n2).length, 1);
+  assert.equal(WA.seen(db, n2)[0].jid, `${n2}|c@s.whatsapp.net`);
+  // בוחרים את הצ'אט רק במספר השני — רק התמונה שלו נקלטת
+  WA.saveSettings(db, { chats: [`${n2}|c@s.whatsapp.net`] }, n2);
+  await WA.processHistory();
+  assert.equal(WA.historyStats(db, n2).done, 1); assert.equal(WA.historyStats(db, 'main').done, 0); assert.equal(WA.historyStats(db, 'main').pending, 1);
+  // ההגדרות של הראשי לא נמחקו כשנשמר מספר נוסף
+  assert.equal(WA.settings(db, 'main').histSince, '2026-01-01');
+  WA.removeNumber(db, n2); assert.deepEqual(WA.ids(db), ['main']);
+});

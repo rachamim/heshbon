@@ -1601,7 +1601,23 @@ async function pageInbox(el) {
   // רענון אוטומטי כל עוד יש מסמכים שעוד נקראים
   if ($('#readall', el)) $('#readall', el).onclick = async () => { try { const r = await post('/api/inbox/read-all', {}); toast(`קורא ${r.started} קבצים — זה לוקח כמה דקות`); render(); } catch (ex) { fail(ex); } };
   $('#waexp', el).onclick = () => waExportModal();
-  if (ai && status === 'new' && items.some(i => !i.extracted && !i.extract_error && !i.no_ai)) setTimeout(() => { if (location.hash.startsWith('#/inbox')) render(); }, 8000);
+  if (ai && status === 'new' && items.some(i => !i.extracted && !i.extract_error && !i.no_ai)) { const tok = state._inboxPoll = (state._inboxPoll || 0) + 1; setTimeout(() => inboxQuietRefresh(tok), 8000); }
+}
+
+// רענון שקט: בונה את הרשימה ברקע ומחליף רק כשהיא מוכנה, בלי לקפוץ למעלה.
+// לא מרענן כשחלון פתוח או כשמקלידים — מנסה שוב אחר כך.
+async function inboxQuietRefresh(tok) {
+  if (tok !== state._inboxPoll || !location.hash.startsWith('#/inbox')) return;
+  const page = $('#page'); const mr = $('#modal-root');
+  const a = document.activeElement;
+  if (!page || (mr && mr.children.length) || (a && /INPUT|SELECT|TEXTAREA/.test(a.tagName)) || window.getSelection().toString()) return setTimeout(() => inboxQuietRefresh(tok), 8000);
+  const box = document.createElement('div');
+  try { await pageInbox(box); } catch { return; }
+  if (!location.hash.startsWith('#/inbox') || (mr && mr.children.length)) return;
+  const y = window.scrollY; const tw = $('.table-wrap', page); const ty = tw ? tw.scrollTop : 0;
+  page.replaceChildren(...box.childNodes);
+  const tw2 = $('.table-wrap', page); if (tw2) tw2.scrollTop = ty;
+  window.scrollTo(0, y);
 }
 
 async function viewDocOf(companyId, docId) {
@@ -2060,34 +2076,46 @@ function waExportModal() {
 // ---------- כרטיס ווטסאפ ----------
 async function waCard(box) {
   if (!box || !document.body.contains(box)) return;
-  const w = await api('/api/whatsapp');
+  const all = await api('/api/whatsapp');
+  const nums = all.numbers || [all];
+  const ai = state.features && state.features.ai;
   const S = { off: 'לא מחובר', connecting: 'מתחבר…', qr: 'ממתין לסריקה', connected: '● מחובר', reconnecting: 'מתחבר מחדש…', error: 'שגיאה' };
-  const sel = new Set(w.settings.chats);
-  box.innerHTML = `<h2>💬 ווטסאפ — קליטת חשבוניות</h2>
-    <p class="muted small">מחברים את הווטסאפ שלך פעם אחת (כמו ווטסאפ ווב). חשבוניות שמגיעות מהצ'אטים שתבחר — תמונות ו-PDF — נכנסות לבד ל"תיבת קליטה" ומסווגות. התוכנה רק קוראת: לא שולחת, לא מסמנת "נקרא".</p>
+  const one = (w) => { const sel = new Set(w.settings.chats); const id = w.id || 'main';
+    return `<div class="wanum" data-wid="${e(id)}" style="${nums.length > 1 ? 'border-top:1px solid #e5e7eb;padding-top:10px;margin-top:10px' : ''}">
+    ${nums.length > 1 || id !== 'main' ? `<div class="row between"><b>📱 ${e(w.settings.label)}</b>${id !== 'main' ? '<button class="small danger" data-act="del">הסר מספר</button>' : ''}</div>` : ''}
     <div class="${w.state === 'connected' ? 'ok' : 'muted'}">${S[w.state] || w.state}${w.me ? ' · ' + e(w.me) : ''}${w.error ? ' · ' + e(w.error) : ''}</div>
-    ${w.state === 'qr' && w.qr ? `<div style="text-align:center;margin:10px 0"><img src="${w.qr}" style="width:240px;height:240px;border:8px solid #fff;box-shadow:0 0 0 1px #ddd"><div class="small">בטלפון: ווטסאפ ← ⋮ / הגדרות ← <b>מכשירים מקושרים</b> ← <b>קישור מכשיר</b> ← סורקים את הקוד</div></div>` : ''}
-    ${['off', 'error'].includes(w.state) ? `<label class="f" style="max-width:260px;margin-top:8px">לסרוק אחורה חשבוניות מתאריך<input type="date" id="wasince" value="${e(w.settings.histSince)}"></label>
-      <div class="small muted">בסריקת ה-QR ווטסאפ שולח לתוכנה את ההיסטוריה, והתוכנה מוציאה ממנה חשבוניות מהתאריך הזה. ככל שהתאריך רחוק יותר — זה לוקח יותר זמן.</div>
-      ${state.features && state.features.ai ? `<label class="chk"><input type="checkbox" id="waread" ${w.settings.histRead ? 'checked' : ''}> לקרוא אוטומטית גם את הקבצים מההיסטוריה (בערך 3 סנט לקובץ). בלי הסימון — נכנסים לתיבה, וקוראים רק את מה שצריך.</label>` : ''}` : ''}
-    ${w.history && w.history.total ? `<div class="small" style="margin-top:6px">📜 סריקה אחורה: נמצאו ${w.history.total} קבצים בהיסטוריה · נקלטו ${w.history.done}${w.history.pending ? ` · ${w.history.pending} ממתינים (תמונות מצ'אטים שלא נבחרו)` : ''}${w.history.failed ? ` · ${w.history.failed} כבר לא זמינים בווטסאפ` : ''}${w.history.running ? ' · <b>קולט עכשיו…</b>' : ''}</div>` : ''}
+    ${w.state === 'qr' && w.qr ? `<div style="text-align:center;margin:10px 0"><img src="${w.qr}" style="width:240px;height:240px;border:8px solid #fff;box-shadow:0 0 0 1px #ddd"><div class="small">בטלפון של ${e(w.settings.label)}: ווטסאפ ← ⋮ / הגדרות ← <b>מכשירים מקושרים</b> ← <b>קישור מכשיר</b> ← סורקים את הקוד</div></div>` : ''}
+    ${['off', 'error'].includes(w.state) ? `<label class="f" style="max-width:260px;margin-top:8px">לסרוק אחורה חשבוניות מתאריך<input type="date" data-f="since" value="${e(w.settings.histSince)}"></label>
+      <div class="small muted">בסריקת ה-QR ווטסאפ שולח לתוכנה את ההיסטוריה, והתוכנה מוציאה ממנה חשבוניות מהתאריך הזה.</div>
+      ${ai ? `<label class="chk"><input type="checkbox" data-f="read" ${w.settings.histRead ? 'checked' : ''}> לקרוא אוטומטית גם את הקבצים מההיסטוריה (בערך 3 סנט לקובץ). בלי הסימון — נכנסים לתיבה, וקוראים רק את מה שצריך.</label>` : ''}` : ''}
+    ${w.history && w.history.total ? `<div class="small" style="margin-top:6px">📜 סריקה אחורה: נמצאו ${w.history.total} קבצים · נקלטו ${w.history.done}${w.history.pending ? ` · ${w.history.pending} ממתינים (תמונות מצ'אטים שלא נבחרו)` : ''}${w.history.failed ? ` · ${w.history.failed} כבר לא זמינים בווטסאפ` : ''}${w.history.running ? ' · <b>קולט עכשיו…</b>' : ''}</div>` : ''}
     ${w.state === 'connected' && w.history && !w.history.total ? `<div class="small muted" style="margin-top:6px">כדי לסרוק אחורה חיבור שכבר קיים: "נתק לגמרי" וסורקים את ה-QR מחדש — ווטסאפ שולח את ההיסטוריה רק בחיבור חדש.</div>` : ''}
-    <div class="row" style="margin-top:8px">${['off', 'error'].includes(w.state) ? '<button class="primary small" id="wacon">חבר ווטסאפ</button>' : '<button class="small" id="waoff">הפסק</button><button class="small danger" id="walogout">נתק לגמרי</button>'}</div>
+    <div class="row" style="margin-top:8px">${['off', 'error'].includes(w.state) ? '<button class="primary small" data-act="con">חבר ווטסאפ</button>' : '<button class="small" data-act="off">הפסק</button><button class="small danger" data-act="logout">נתק לגמרי</button>'}</div>
     ${w.state === 'connected' || w.chats.length ? `<details style="margin-top:10px" ${w.chats.length ? 'open' : ''}><summary>מאיפה לאסוף</summary>
-      <label class="chk"><input type="checkbox" id="wapdf" ${w.settings.pdfFromAll ? 'checked' : ''}> קובצי PDF מכל הצ'אטים</label>
-      <label class="chk"><input type="checkbox" id="waall" ${w.settings.mode === 'all' ? 'checked' : ''}> גם כל התמונות מכל הצ'אטים (לא מומלץ — ייכנסו גם תמונות פרטיות)</label>
+      <label class="chk"><input type="checkbox" data-f="pdf" ${w.settings.pdfFromAll ? 'checked' : ''}> קובצי PDF מכל הצ'אטים</label>
+      <label class="chk"><input type="checkbox" data-f="all" ${w.settings.mode === 'all' ? 'checked' : ''}> גם כל התמונות מכל הצ'אטים (לא מומלץ — ייכנסו גם תמונות פרטיות)</label>
       <div class="small muted" style="margin:6px 0">תמונות רק מהצ'אטים המסומנים. צ'אט מופיע כאן אחרי שנשלח ממנו קובץ (גם בהיסטוריה). מסמנים ושומרים — והתמונות מהעבר של הצ'אט נקלטות לבד:</div>
-      ${w.chats.map(c => `<label class="chk"><input type="checkbox" data-jid="${e(c.jid)}" ${sel.has(c.jid) ? 'checked' : ''}> ${e(c.name || c.jid.split('@')[0])}${c.jid.endsWith('@g.us') ? ' (קבוצה)' : ''} <span class="muted small">· ${c.media_count} קבצים</span></label>`).join('') || '<div class="muted small">עוד לא התקבלו קבצים.</div>'}
-      <button class="small primary" id="wasave" style="margin-top:6px">שמור</button></details>` : ''}`;
+      ${w.chats.map(c => { const j = c.jid.includes('|') ? c.jid.split('|').slice(1).join('|') : c.jid; return `<label class="chk"><input type="checkbox" data-jid="${e(c.jid)}" ${sel.has(c.jid) ? 'checked' : ''}> ${e(c.name || j.split('@')[0])}${j.endsWith('@g.us') ? ' (קבוצה)' : ''} <span class="muted small">· ${c.media_count} קבצים</span></label>`; }).join('') || '<div class="muted small">עוד לא התקבלו קבצים.</div>'}
+      <button class="small primary" data-act="save" style="margin-top:6px">שמור</button></details>` : ''}</div>`; };
+  box.innerHTML = `<h2>💬 ווטסאפ — קליטת חשבוניות</h2>
+    <p class="muted small">מחברים את הווטסאפ פעם אחת (כמו ווטסאפ ווב). חשבוניות שמגיעות מהצ'אטים שתבחר — תמונות ו-PDF — נכנסות לבד ל"תיבת קליטה" ומסווגות. התוכנה רק קוראת: לא שולחת, לא מסמנת "נקרא". אפשר לחבר כמה מספרים.</p>
+    ${nums.map(one).join('')}
+    <div class="row" style="margin-top:12px"><button class="small" id="waadd">+ חבר מספר ווטסאפ נוסף</button><button class="small" id="waexp2">📲 ייבוא שיחה מיוצאת (ZIP)</button></div>`;
   const re = () => waCard(box);
-  if ($('#wacon', box)) $('#wacon', box).onclick = async () => { try { if ($('#wasince', box)) await put('/api/whatsapp/settings', { histSince: $('#wasince', box).value, histRead: !!($('#waread', box) && $('#waread', box).checked) }); await post('/api/whatsapp/connect'); setTimeout(re, 1500); } catch (ex) { fail(ex); } };
-  if ($('#waoff', box)) $('#waoff', box).onclick = async () => { await post('/api/whatsapp/disconnect', {}); re(); };
-  if ($('#walogout', box)) $('#walogout', box).onclick = async () => { if (!confirmInline($('#walogout', box))) return; await post('/api/whatsapp/disconnect', { logout: true }); re(); };
-  if ($('#wasave', box)) $('#wasave', box).onclick = async () => {
-    const chats = $$('[data-jid]', box).filter(x => x.checked).map(x => x.dataset.jid);
-    await put('/api/whatsapp/settings', { chats, pdfFromAll: $('#wapdf', box).checked, mode: $('#waall', box).checked ? 'all' : 'selected' }); toast('נשמר');
-  };
-  if (['qr', 'connecting', 'reconnecting'].includes(w.state) || (w.history && w.history.running)) setTimeout(re, 2500);
+  $('#waadd', box).onclick = async () => { const label = prompt('שם למספר (למשל: הטלפון של טלי):'); if (label === null) return; try { await post('/api/whatsapp/numbers', { label }); re(); } catch (ex) { fail(ex); } };
+  $('#waexp2', box).onclick = () => waExportModal();
+  $$('.wanum', box).forEach(el => {
+    const id = el.dataset.wid; const q = (f) => $(`[data-f="${f}"]`, el); const act = (a) => $(`[data-act="${a}"]`, el);
+    if (act('con')) act('con').onclick = async () => { try { if (q('since')) await put('/api/whatsapp/settings', { id, histSince: q('since').value, histRead: !!(q('read') && q('read').checked) }); await post('/api/whatsapp/connect', { id }); setTimeout(re, 1500); } catch (ex) { fail(ex); } };
+    if (act('off')) act('off').onclick = async () => { await post('/api/whatsapp/disconnect', { id }); re(); };
+    if (act('logout')) act('logout').onclick = async () => { if (!confirmInline(act('logout'))) return; await post('/api/whatsapp/disconnect', { id, logout: true }); re(); };
+    if (act('del')) act('del').onclick = async () => { if (!confirmInline(act('del'))) return; try { await api('/api/whatsapp/numbers/' + id, { method: 'DELETE' }); re(); } catch (ex) { fail(ex); } };
+    if (act('save')) act('save').onclick = async () => {
+      const chats = $$('[data-jid]', el).filter(x => x.checked).map(x => x.dataset.jid);
+      await put('/api/whatsapp/settings', { id, chats, pdfFromAll: q('pdf').checked, mode: q('all').checked ? 'all' : 'selected' }); toast('נשמר');
+    };
+  });
+  if (nums.some(w => ['qr', 'connecting', 'reconnecting'].includes(w.state) || (w.history && w.history.running))) setTimeout(re, 2500);
 }
 
 

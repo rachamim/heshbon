@@ -840,10 +840,18 @@ function createApp(db) {
   // ---------- ווטסאפ ----------
   const WA_DIR = path.join(path.dirname(process.env.DB_FILE || path.join(__dirname, 'data', 'heshbon.db')), 'whatsapp-auth');
   const waCtx = () => ({ db, FILES, AI, dir: WA_DIR });
-  app.get('/api/whatsapp', h(() => ({ ...WA.status(), settings: WA.settings(db), chats: WA.seen(db), history: WA.historyStats(db) })));
-  app.post('/api/whatsapp/connect', h(async () => { WA.saveSettings(db, { ...WA.settings(db), enabled: true }); return WA.start(waCtx()); }));
-  app.post('/api/whatsapp/disconnect', h(async (req) => { await WA.stop(db, { logout: !!req.body.logout }); return { ok: true }; }));
-  app.put('/api/whatsapp/settings', h((req) => { adminOnly(req); const cur = WA.settings(db); WA.saveSettings(db, { ...cur, mode: req.body.mode || cur.mode, chats: Array.isArray(req.body.chats) ? req.body.chats : cur.chats, pdfFromAll: req.body.pdfFromAll !== undefined ? !!req.body.pdfFromAll : cur.pdfFromAll, histSince: L.validDate(req.body.histSince || '') ? req.body.histSince : cur.histSince, histRead: req.body.histRead !== undefined ? !!req.body.histRead : cur.histRead }); WA.processHistory().catch(() => { }); return { ok: true }; }));
+  // כמה מספרים: לכל מספר id (main = הראשון). בלי id — המספר הראשי (תאימות לאחור)
+  const waId = (req) => { const id = String((req.body && req.body.id) || req.query.id || 'main'); if (!WA.ids(db).includes(id)) throw L.httpErr(404, 'המספר לא נמצא'); return id; };
+  const waOne = (id) => ({ ...WA.status(id), settings: WA.settings(db, id), chats: WA.seen(db, id), history: WA.historyStats(db, id) });
+  app.get('/api/whatsapp', h((req) => ({ ...waOne('main'), numbers: WA.ids(db).map(waOne) })));
+  app.post('/api/whatsapp/numbers', h((req) => { adminOnly(req); return { id: WA.addNumber(db, req.body.label) }; }));
+  app.delete('/api/whatsapp/numbers/:id', h(async (req) => { adminOnly(req); if (req.params.id === 'main') throw L.httpErr(400, 'את המספר הראשי מנתקים, לא מוחקים'); await WA.stop(db, { logout: true, id: req.params.id }); WA.removeNumber(db, req.params.id); return { ok: true }; }));
+  app.post('/api/whatsapp/connect', h(async (req) => { const id = waId(req); WA.saveSettings(db, { enabled: true }, id); return WA.start(waCtx(), id); }));
+  app.post('/api/whatsapp/disconnect', h(async (req) => { await WA.stop(db, { logout: !!req.body.logout, id: waId(req) }); return { ok: true }; }));
+  app.put('/api/whatsapp/settings', h((req) => { adminOnly(req); const id = waId(req); const cur = WA.settings(db, id); const b = req.body;
+    WA.saveSettings(db, { mode: b.mode || cur.mode, chats: Array.isArray(b.chats) ? b.chats : cur.chats, pdfFromAll: b.pdfFromAll !== undefined ? !!b.pdfFromAll : cur.pdfFromAll,
+      histSince: L.validDate(b.histSince || '') ? b.histSince : cur.histSince, histRead: b.histRead !== undefined ? !!b.histRead : cur.histRead, label: b.label ? String(b.label).slice(0, 60) : cur.label }, id);
+    WA.processHistory().catch(() => { }); return { ok: true }; }));
   app.startWhatsApp = () => WA.resume(waCtx());
 
   // ---------- חיבורים ----------
@@ -857,7 +865,7 @@ function createApp(db) {
       done: getSetting('onboarding_done') === '1',
       companies: n('SELECT COUNT(*) AS n FROM companies WHERE active = 1'),
       mail: n(`SELECT COUNT(*) AS n FROM connections WHERE type = 'imap' AND active = 1`),
-      whatsapp: WA.status().state === 'connected',
+      whatsapp: WA.anyConnected(),
       bank: n('SELECT COUNT(*) AS n FROM bank_accounts WHERE active = 1'),
       contacts: n('SELECT COUNT(*) AS n FROM contacts'),
       docs: n('SELECT COUNT(*) AS n FROM documents'),
