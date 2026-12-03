@@ -825,10 +825,10 @@ function createApp(db) {
   // ---------- ווטסאפ ----------
   const WA_DIR = path.join(path.dirname(process.env.DB_FILE || path.join(__dirname, 'data', 'heshbon.db')), 'whatsapp-auth');
   const waCtx = () => ({ db, FILES, AI, dir: WA_DIR });
-  app.get('/api/whatsapp', h(() => ({ ...WA.status(), settings: WA.settings(db), chats: WA.seen(db) })));
+  app.get('/api/whatsapp', h(() => ({ ...WA.status(), settings: WA.settings(db), chats: WA.seen(db), history: WA.historyStats(db) })));
   app.post('/api/whatsapp/connect', h(async () => { WA.saveSettings(db, { ...WA.settings(db), enabled: true }); return WA.start(waCtx()); }));
   app.post('/api/whatsapp/disconnect', h(async (req) => { await WA.stop(db, { logout: !!req.body.logout }); return { ok: true }; }));
-  app.put('/api/whatsapp/settings', h((req) => { adminOnly(req); const cur = WA.settings(db); WA.saveSettings(db, { ...cur, mode: req.body.mode || cur.mode, chats: Array.isArray(req.body.chats) ? req.body.chats : cur.chats, pdfFromAll: req.body.pdfFromAll !== undefined ? !!req.body.pdfFromAll : cur.pdfFromAll }); return { ok: true }; }));
+  app.put('/api/whatsapp/settings', h((req) => { adminOnly(req); const cur = WA.settings(db); WA.saveSettings(db, { ...cur, mode: req.body.mode || cur.mode, chats: Array.isArray(req.body.chats) ? req.body.chats : cur.chats, pdfFromAll: req.body.pdfFromAll !== undefined ? !!req.body.pdfFromAll : cur.pdfFromAll, histSince: L.validDate(req.body.histSince || '') ? req.body.histSince : cur.histSince }); WA.processHistory().catch(() => { }); return { ok: true }; }));
   app.startWhatsApp = () => WA.resume(waCtx());
 
   // ---------- חיבורים ----------

@@ -503,6 +503,16 @@ function open(file) {
     notes TEXT,
     created_at TEXT DEFAULT (datetime('now'))
   )`);
+  // ווטסאפ: הודעות עם קבצים מההיסטוריה (סריקה אחורה). שומרים את ההודעה כדי להוריד את הקובץ גם אחרי שבוחרים צ'אט.
+  db.exec(`CREATE TABLE IF NOT EXISTS wa_history (
+    id TEXT PRIMARY KEY,                 -- מזהה ההודעה בווטסאפ
+    jid TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    kind TEXT NOT NULL,                  -- image | document
+    msg TEXT NOT NULL,                   -- ההודעה (JSON) לצורך הורדה
+    status TEXT NOT NULL DEFAULT 'pending', -- pending | done | failed
+    error TEXT
+  )`);
   db.exec(`CREATE TABLE IF NOT EXISTS payees (name TEXT PRIMARY KEY, kind TEXT, pay_url TEXT)`);
   require('./taxparams').seed(db);
   return db;

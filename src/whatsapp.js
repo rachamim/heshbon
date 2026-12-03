@@ -7,14 +7,17 @@ const Inbox = require('./inbox');
 
 let W = null; // הספרייה נטענת רק כשצריך
 const lib = () => (W = W || require('@whiskeysockets/baileys'));
+let download = (...a) => lib().downloadMediaMessage(...a); // אפשר להחליף בבדיקות
+const _setDownload = (fn) => { download = fn; };
 
-const st = { state: 'off', qr: null, me: null, error: null, sock: null, started: false };
+const st = { state: 'off', qr: null, me: null, error: null, sock: null, started: false, hist: { got: 0, queued: 0, done: 0, failed: 0, running: false, last: null } };
 let ctx = null; // { db, FILES, AI, dir }
 
 function settings(db) {
   const raw = (db.prepare(`SELECT value FROM settings WHERE key = 'wa_settings'`).get() || {}).value;
   const s = raw ? JSON.parse(raw) : {};
-  return { mode: s.mode || 'selected', chats: s.chats || [], pdfFromAll: s.pdfFromAll !== false, enabled: !!s.enabled };
+  const y = new Date().getFullYear();
+  return { mode: s.mode || 'selected', chats: s.chats || [], pdfFromAll: s.pdfFromAll !== false, enabled: !!s.enabled, histSince: s.histSince || `${y}-01-01` };
 }
 function saveSettings(db, s) {
   db.prepare(`INSERT INTO settings(key, value) VALUES ('wa_settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(JSON.stringify(s));
@@ -61,6 +64,61 @@ async function onMessages(ev) {
   }
 }
 
+// ---------- סריקה אחורה (היסטוריה) ----------
+// בחיבור הראשון ווטסאפ שולח את ההיסטוריה. שומרים כל הודעה עם קובץ מהתאריך שנבחר,
+// ומורידים: PDF מכל הצ'אטים (אם מסומן), תמונות רק מהצ'אטים שנבחרו. צ'אט שנבחר אחר כך — נסרק מההיסטוריה ששמורה.
+const wanted = (cfg, jid, kind) => cfg.mode === 'all' || cfg.chats.includes(jid) || (cfg.pdfFromAll && kind === 'document');
+function onHistory({ messages = [], chats = [] }) {
+  if (!ctx) return;
+  const { db } = ctx; const cfg = settings(db);
+  const since = Date.parse(cfg.histSince) / 1000 || 0;
+  const names = Object.fromEntries((chats || []).filter(c => c.id).map(c => [c.id, c.name || c.subject || null]));
+  const ins = db.prepare(`INSERT OR IGNORE INTO wa_history(id, jid, ts, kind, msg) VALUES (?,?,?,?,?)`);
+  for (const m of messages) {
+    try {
+      if (!m.message || !m.key || m.key.remoteJid === 'status@broadcast') continue;
+      const ts = Number(m.messageTimestamp) || 0; if (ts < since) continue;
+      const media = mediaOf(m); if (!media) continue;
+      const jid = m.key.remoteJid;
+      st.hist.got++;
+      if (ins.run(`${jid}|${m.key.id}`, jid, ts, media.kind, JSON.stringify(m, lib().BufferJSON.replacer)).changes) noteChat(db, jid, names[jid] || (jid.endsWith('@g.us') ? null : m.pushName) || null);
+    } catch { }
+  }
+  st.hist.last = new Date().toISOString();
+  processHistory();
+}
+
+// מוריד מההיסטוריה ששמורה את מה שמתאים להגדרות (אחד אחד, בלי להעמיס)
+async function processHistory() {
+  if (!ctx || st.hist.running) return;
+  st.hist.running = true;
+  try {
+    const { db, FILES } = ctx;
+    for (;;) {
+      const cfg = settings(db);
+      const rows = db.prepare(`SELECT * FROM wa_history WHERE status = 'pending' ORDER BY ts DESC LIMIT 200`).all().filter(r => wanted(cfg, r.jid, r.kind));
+      if (!rows.length) break;
+      st.hist.queued = rows.length;
+      for (const r of rows) {
+        try {
+          const m = JSON.parse(r.msg, lib().BufferJSON.reviver); const media = mediaOf(m);
+          const opts = { logger: require('pino')({ level: 'silent' }), reuploadRequest: st.sock ? st.sock.updateMediaMessage : async (x) => x };
+          const buffer = await download(m, 'buffer', {}, opts);
+          const chat = db.prepare('SELECT name FROM wa_chats WHERE jid = ?').get(r.jid);
+          Inbox.addFile(db, FILES, { buffer, name: media.name.replace(/whatsapp-\d+/, `whatsapp-${r.ts}`), mime: media.mime, source: 'whatsapp', from: `ווטסאפ: ${(chat && chat.name) || r.jid.split('@')[0]}`, subject: media.caption || null, date: new Date(r.ts * 1000).toISOString() });
+          db.prepare(`UPDATE wa_history SET status = 'done', msg = '{}' WHERE id = ?`).run(r.id); st.hist.done++;
+        } catch (e) { db.prepare(`UPDATE wa_history SET status = 'failed', error = ? WHERE id = ?`).run(String(e.message || e).slice(0, 200), r.id); st.hist.failed++; }
+        await new Promise(res => setTimeout(res, 400));
+      }
+    }
+    if (ctx.AI && ctx.AI.enabled()) Inbox.extractPending(db, FILES, ctx.AI).catch(() => { });
+  } finally { st.hist.running = false; st.hist.queued = 0; }
+}
+function historyStats(db) {
+  const r = db.prepare(`SELECT status, COUNT(*) n FROM wa_history GROUP BY status`).all().reduce((a, x) => (a[x.status] = x.n, a), {});
+  return { ...st.hist, pending: r.pending || 0, done: r.done || 0, failed: r.failed || 0, total: (r.pending || 0) + (r.done || 0) + (r.failed || 0) };
+}
+
 async function start(c) {
   ctx = c;
   if (st.sock) return status();
@@ -70,13 +128,14 @@ async function start(c) {
   st.state = 'connecting'; st.error = null;
   const sock = makeWASocket({
     auth: state, logger: require('pino')({ level: 'silent' }), printQRInTerminal: false,
-    markOnlineOnConnect: false, syncFullHistory: false, browser: Browsers ? Browsers.ubuntu('Heshbon') : ['Heshbon', 'Chrome', '1.0'],
+    // היסטוריה מלאה נשלחת רק לחיבור מסוג "מחשב" ורק בסריקה הראשונה של ה-QR
+    markOnlineOnConnect: false, syncFullHistory: true, browser: Browsers ? Browsers.macOS('Desktop') : ['Heshbon', 'Desktop', '1.0'],
   });
   st.sock = sock;
   sock.ev.on('creds.update', saveCreds);
   sock.ev.on('connection.update', async (u) => {
     if (u.qr) { st.qr = await require('qrcode').toDataURL(u.qr, { margin: 1, width: 280 }); st.state = 'qr'; }
-    if (u.connection === 'open') { st.state = 'connected'; st.qr = null; st.me = sock.user && (sock.user.name || sock.user.id); }
+    if (u.connection === 'open') { st.state = 'connected'; st.qr = null; st.me = sock.user && (sock.user.name || sock.user.id); setTimeout(() => processHistory().catch(() => { }), 3000); }
     if (u.connection === 'close') {
       const code = u.lastDisconnect?.error?.output?.statusCode;
       st.sock = null;
@@ -86,6 +145,7 @@ async function start(c) {
     }
   });
   sock.ev.on('messages.upsert', (ev) => { if (ev.type === 'notify') onMessages(ev); });
+  sock.ev.on('messaging-history.set', (ev) => { try { onHistory(ev); } catch (e) { console.error('whatsapp history', e.message); } });
   return status();
 }
 
@@ -102,4 +162,4 @@ function status() { return { state: st.state, qr: st.qr, me: st.me, error: st.er
 // בהפעלת השרת: אם היה מחובר — מתחבר שוב לבד
 function resume(c) { if (settings(c.db).enabled && fs.existsSync(path.join(c.dir, 'creds.json'))) start(c).catch(e => { st.state = 'error'; st.error = e.message; }); else ctx = c; }
 
-module.exports = { start, stop, status, resume, settings, saveSettings, seen };
+module.exports = { _setDownload, onHistory, processHistory, historyStats, start, stop, status, resume, settings, saveSettings, seen };

@@ -2021,22 +2021,26 @@ async function waCard(box) {
     <p class="muted small">מחברים את הווטסאפ שלך פעם אחת (כמו ווטסאפ ווב). חשבוניות שמגיעות מהצ'אטים שתבחר — תמונות ו-PDF — נכנסות לבד ל"תיבת קליטה" ומסווגות. התוכנה רק קוראת: לא שולחת, לא מסמנת "נקרא".</p>
     <div class="${w.state === 'connected' ? 'ok' : 'muted'}">${S[w.state] || w.state}${w.me ? ' · ' + e(w.me) : ''}${w.error ? ' · ' + e(w.error) : ''}</div>
     ${w.state === 'qr' && w.qr ? `<div style="text-align:center;margin:10px 0"><img src="${w.qr}" style="width:240px;height:240px;border:8px solid #fff;box-shadow:0 0 0 1px #ddd"><div class="small">בטלפון: ווטסאפ ← ⋮ / הגדרות ← <b>מכשירים מקושרים</b> ← <b>קישור מכשיר</b> ← סורקים את הקוד</div></div>` : ''}
+    ${['off', 'error'].includes(w.state) ? `<label class="f" style="max-width:260px;margin-top:8px">לסרוק אחורה חשבוניות מתאריך<input type="date" id="wasince" value="${e(w.settings.histSince)}"></label>
+      <div class="small muted">בסריקת ה-QR ווטסאפ שולח לתוכנה את ההיסטוריה, והתוכנה מוציאה ממנה חשבוניות מהתאריך הזה. ככל שהתאריך רחוק יותר — זה לוקח יותר זמן.</div>` : ''}
+    ${w.history && w.history.total ? `<div class="small" style="margin-top:6px">📜 סריקה אחורה: נמצאו ${w.history.total} קבצים בהיסטוריה · נקלטו ${w.history.done}${w.history.pending ? ` · ${w.history.pending} ממתינים (תמונות מצ'אטים שלא נבחרו)` : ''}${w.history.failed ? ` · ${w.history.failed} כבר לא זמינים בווטסאפ` : ''}${w.history.running ? ' · <b>קולט עכשיו…</b>' : ''}</div>` : ''}
+    ${w.state === 'connected' && w.history && !w.history.total ? `<div class="small muted" style="margin-top:6px">כדי לסרוק אחורה חיבור שכבר קיים: "נתק לגמרי" וסורקים את ה-QR מחדש — ווטסאפ שולח את ההיסטוריה רק בחיבור חדש.</div>` : ''}
     <div class="row" style="margin-top:8px">${['off', 'error'].includes(w.state) ? '<button class="primary small" id="wacon">חבר ווטסאפ</button>' : '<button class="small" id="waoff">הפסק</button><button class="small danger" id="walogout">נתק לגמרי</button>'}</div>
     ${w.state === 'connected' || w.chats.length ? `<details style="margin-top:10px" ${w.chats.length ? 'open' : ''}><summary>מאיפה לאסוף</summary>
       <label class="chk"><input type="checkbox" id="wapdf" ${w.settings.pdfFromAll ? 'checked' : ''}> קובצי PDF מכל הצ'אטים</label>
       <label class="chk"><input type="checkbox" id="waall" ${w.settings.mode === 'all' ? 'checked' : ''}> גם כל התמונות מכל הצ'אטים (לא מומלץ — ייכנסו גם תמונות פרטיות)</label>
-      <div class="small muted" style="margin:6px 0">תמונות רק מהצ'אטים המסומנים. צ'אט מופיע כאן אחרי שנשלח ממנו קובץ:</div>
+      <div class="small muted" style="margin:6px 0">תמונות רק מהצ'אטים המסומנים. צ'אט מופיע כאן אחרי שנשלח ממנו קובץ (גם בהיסטוריה). מסמנים ושומרים — והתמונות מהעבר של הצ'אט נקלטות לבד:</div>
       ${w.chats.map(c => `<label class="chk"><input type="checkbox" data-jid="${e(c.jid)}" ${sel.has(c.jid) ? 'checked' : ''}> ${e(c.name || c.jid.split('@')[0])}${c.jid.endsWith('@g.us') ? ' (קבוצה)' : ''} <span class="muted small">· ${c.media_count} קבצים</span></label>`).join('') || '<div class="muted small">עוד לא התקבלו קבצים.</div>'}
       <button class="small primary" id="wasave" style="margin-top:6px">שמור</button></details>` : ''}`;
   const re = () => waCard(box);
-  if ($('#wacon', box)) $('#wacon', box).onclick = async () => { try { await post('/api/whatsapp/connect'); setTimeout(re, 1500); } catch (ex) { fail(ex); } };
+  if ($('#wacon', box)) $('#wacon', box).onclick = async () => { try { if ($('#wasince', box)) await put('/api/whatsapp/settings', { histSince: $('#wasince', box).value }); await post('/api/whatsapp/connect'); setTimeout(re, 1500); } catch (ex) { fail(ex); } };
   if ($('#waoff', box)) $('#waoff', box).onclick = async () => { await post('/api/whatsapp/disconnect', {}); re(); };
   if ($('#walogout', box)) $('#walogout', box).onclick = async () => { if (!confirmInline($('#walogout', box))) return; await post('/api/whatsapp/disconnect', { logout: true }); re(); };
   if ($('#wasave', box)) $('#wasave', box).onclick = async () => {
     const chats = $$('[data-jid]', box).filter(x => x.checked).map(x => x.dataset.jid);
     await put('/api/whatsapp/settings', { chats, pdfFromAll: $('#wapdf', box).checked, mode: $('#waall', box).checked ? 'all' : 'selected' }); toast('נשמר');
   };
-  if (['qr', 'connecting', 'reconnecting'].includes(w.state)) setTimeout(re, 2500);
+  if (['qr', 'connecting', 'reconnecting'].includes(w.state) || (w.history && w.history.running)) setTimeout(re, 2500);
 }
 
 
