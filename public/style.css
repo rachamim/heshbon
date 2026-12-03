@@ -201,3 +201,7 @@ details summary { cursor: pointer; color: var(--muted); }
 
 .side .mnav { display: none; margin-inline-start: auto; background: rgba(255,255,255,.1); color: #fff; border: 0; border-radius: 8px; padding: 6px 12px; font-size: 15px; align-items: center; gap: 6px; }
 .cite{font-size:.78em;vertical-align:super;text-decoration:none;margin:0 1px;font-weight:600}.kb-ans p{margin:6px 0;line-height:1.7}
+.pill-ok { display: inline-block; background: var(--ok-bg); color: #13492f; border-radius: 10px; font-size: 12px; padding: 0 7px; margin-inline-start: 4px; white-space: nowrap; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 2px; }
+.chips button { border-radius: 16px; padding: 4px 10px; font-size: 13px; }
+.chips button.on { background: var(--brand); color: #fff; border-color: var(--brand); }

@@ -485,7 +485,21 @@ function createApp(db) {
     return r;
   }));
   // לקרוא עכשיו את מה שנכנס בלי קריאה אוטומטית (הכל, או רשימה)
-  app.post('/api/inbox/read-all', h((req) => {
+  // סיווג אוטומטי: אישור כל המוכנים, ומסך הבדיקה של רואה החשבון
+app.post('/api/inbox/approve-ready', h((req) => {
+  const a = allowed(req);
+  let ids = req.body && req.body.ids;
+  // משתמש עם הרשאה לחלק מהחברות — מאשרים רק מסמכים של החברות שלו
+  if (a) { const ok = require('./src/inbox').list(db, { status: 'new' }).filter(i => i.ready && a.includes(i.company_id)).map(i => i.id); ids = Array.isArray(ids) && ids.length ? ids.filter(x => ok.includes(Number(x))) : ok; if (!ids.length) return { done: 0, failed: [] }; }
+  return require('./src/inbox').approveReady(db, ids);
+}));
+app.get('/api/c/:cid/review', h((req) => {
+  const CL = require('./src/classify'); const c = cid(req);
+  return { items: CL.reviewList(db, c, { all: req.query.all === '1' }), pending: CL.pendingCount(db, c) };
+}));
+app.post('/api/c/:cid/review/:id/account', h((req) => require('./src/classify').changeAccount(db, cid(req), Number(req.params.id), req.body.account_id, req.user.name)));
+app.post('/api/c/:cid/review/ok', h((req) => ({ done: require('./src/classify').markReviewed(db, cid(req), (req.body && req.body.ids) || [], req.user.name) })));
+app.post('/api/inbox/read-all', h((req) => {
     if (!AI.enabled()) throw L.httpErr(400, 'קריאה אוטומטית לא מופעלת. מוסיפים מפתח בדף "חיבורים".');
     const n = IN.releaseAll(db, req.body.ids); IN.extractPending(db, FILES, AI).catch(() => { }); return { started: n };
   }));

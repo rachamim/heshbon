@@ -105,6 +105,7 @@ const ROUTES = {
   '': ['לוח בקרה', pageDashboard, '🏠'],
   'todo': ['מה צריך לעשות', pageTodo, '⏰'],
   'inbox': ['תיבת קליטה', pageInbox, '📥'],
+  'review': ['בדיקת רו״ח', pageReview, '🔎'],
   'sheets': ['טבלאות אקסל', pageSheets, '📑'],
   'sales': ['הכנסות וחשבוניות', (el) => pageDocs(el, 'sale'), '🧾'],
   'expenses': ['הוצאות', (el) => pageDocs(el, 'purchase'), '🛒'],
@@ -269,7 +270,7 @@ const NAV = {
     { key: 'spend', icon: '🛒', title: 'הוצאות ושכר', items: ['expenses', 'payables', 'assets', 'payroll'] },
     { key: 'money', icon: '🏦', title: 'כסף', items: ['bills', 'bank', 'cashflow'] },
     { key: 'tax', icon: '🏛', title: 'רשויות ומס', items: ['optimize', 'household', 'authorities', 'vat', 'arrangements', 'ask', 'advisor'] },
-    { key: 'reports', icon: '📊', title: 'דוחות', items: ['reports', 'archive', 'related', 'savings', 'journal', 'sheets'] },
+    { key: 'reports', icon: '📊', title: 'דוחות', items: ['review', 'reports', 'archive', 'related', 'savings', 'journal', 'sheets'] },
   ],
   bottom: ['settings', 'connections', 'help', 'requests', 'clients'],
 };
@@ -1570,6 +1571,7 @@ async function pageInbox(el) {
       <input type="file" id="upf" multiple accept=".pdf,image/*" style="display:none"></div>
     <div class="row" style="margin:-4px 0 10px"><button class="small" id="waexp">📲 ייבוא שיחת ווטסאפ (קובץ ZIP מהטלפון)</button></div>
     ${ai && counts.unread ? `<div class="alert info">📥 ${counts.unread} קבצים נכנסו בלי קריאה אוטומטית (ייבוא גדול). אפשר לפתוח כל אחד ולקרוא רק אותו ("✨ קרא שוב"), או לקרוא את כולם — בערך $${Math.max(1, Math.round(counts.unread * 0.03))}. <button class="small primary" id="readall">✨ קרא את כולם</button></div>` : ''}
+    ${status === 'new' && items.some(i => i.ready) ? `<div class="alert ok">✅ ${items.filter(i => i.ready).length} חשבוניות מוכנות — ספק מוכר או סיווג ברור, כל הפרטים נקראו. רואה החשבון יבדוק אותן אחר כך במסך "בדיקת רו״ח". <button class="small primary" id="okready">אשר את כל המוכנות</button></div>` : ''}
     ${ai ? '' : '<div class="alert info small">טיפ: בדף "חיבורים" אפשר להפעיל קריאה אוטומטית — התוכנה תמלא לבד ספק, סכום, מע"מ וחברה.</div>'}
     <div class="card">${items.length ? `<table class="tbl"><thead><tr><th>התקבל</th><th>מקור</th><th>קובץ</th><th>חברה</th><th>מה זה</th><th>ספק</th><th>סכום</th><th></th></tr></thead><tbody>
       ${items.map(it => { const x = it.extracted || {}; return `<tr>
@@ -1578,7 +1580,7 @@ async function pageInbox(el) {
         <td><a href="/api/inbox/${it.id}/file" target="_blank">${e((it.original_name || '').slice(0, 40))}</a></td>
         <td>${e(it.company_name || '—')}</td>
         <td>${e(INBOX_KIND[it.kind] || (it.extract_error ? '⚠ לא נקרא' : it.no_ai && !it.extracted ? '— (לא נקרא)' : ai && status === 'new' ? 'נקרא…' : '—'))}</td>
-        <td>${e(x.supplier_name || '')}</td><td>${x.total ? money(Math.round(x.total * 100)) : ''}</td>
+        <td>${e(x.supplier_name || '')}${it.ready ? ' <span class="pill-ok" title="מוכן לאישור">✔ מוכן</span>' : ''}</td><td>${x.total ? money(Math.round(x.total * 100)) : ''}</td>
         <td class="nowrap">${status === 'new' ? `<button class="primary small" data-open="${it.id}">טפל</button> <button class="small" data-ign="${it.id}">הסתר</button>`
           : it.document_id ? `<a class="small" onclick="viewDocOf(${it.company_id},${it.document_id})">ההוצאה</a>` : `<button class="small" data-res="${it.id}">החזר לטיפול</button>`}</td></tr>`; }).join('')}
       </tbody></table>` : `<div class="empty">${status === 'new' ? 'אין מסמכים שמחכים. 🎉' : 'אין כאן כלום.'}</div>`}</div>`;
@@ -1601,6 +1603,7 @@ async function pageInbox(el) {
   // רענון אוטומטי כל עוד יש מסמכים שעוד נקראים
   if ($('#readall', el)) $('#readall', el).onclick = async () => { try { const r = await post('/api/inbox/read-all', {}); toast(`קורא ${r.started} קבצים — זה לוקח כמה דקות`); render(); } catch (ex) { fail(ex); } };
   $('#waexp', el).onclick = () => waExportModal();
+  if ($('#okready', el)) $('#okready', el).onclick = async (ev) => { ev.target.disabled = true; try { const r = await post('/api/inbox/approve-ready', {}); toast(`אושרו ${r.done} חשבוניות${r.failed.length ? ` · ${r.failed.length} נשארו לטיפול ידני (${r.failed.map(f => f.error).slice(0, 2).join('; ')})` : ''}`, !!r.failed.length); render(); } catch (ex) { fail(ex); ev.target.disabled = false; } };
   if (ai && status === 'new' && items.some(i => !i.extracted && !i.extract_error && !i.no_ai)) { const tok = state._inboxPoll = (state._inboxPoll || 0) + 1; setTimeout(() => inboxQuietRefresh(tok), 8000); }
 }
 
@@ -1620,10 +1623,59 @@ async function inboxQuietRefresh(tok) {
   window.scrollTo(0, y);
 }
 
+// בדיקת רואה החשבון: כל מה שנרשם מתיבת הקליטה. משנים סעיף בלחיצה — היומן מתוקן והתוכנה לומדת
+async function pageReview(el) {
+  const q = new URLSearchParams(location.hash.split('?')[1] || '');
+  const all = q.get('all') === '1';
+  const [r, accounts] = await Promise.all([api(C(`/review${all ? '?all=1' : ''}`)), api(C('/accounts'))]);
+  const exp = accounts.filter(a => a.active && (['cogs', 'expense', 'finance', 'other'].includes(a.type) || a.role === 'fixed_assets'));
+  const SRC = { learned: '✔ ספק מוכר', ai: '✨ הצעת התוכנה', ai_unsure: '❓ ניחוש', user: '👤 המשתמש בחר' };
+  el.innerHTML = `<div class="row between"><h1>בדיקת רואה חשבון</h1>
+      <div class="row"><a class="btn ${all ? '' : 'primary'}" href="#/review">לבדיקה (${r.pending})</a><a class="btn ${all ? 'primary' : ''}" href="#/review?all=1">הכל</a></div></div>
+    <div class="alert info small">כאן כל ההוצאות שנרשמו מתיבת הקליטה. משנים סעיף ← פקודת היומן מתוקנת, והחשבוניות הבאות מאותו ספק ייכנסו לסעיף החדש לבד. מה שתקין — מסמנים ✔ ולוחצים "סמן כנבדק".</div>
+    <div class="card">${r.items.length ? `<div class="row" style="margin-bottom:8px"><label class="small"><input type="checkbox" id="rvall"> בחר הכל</label><button class="primary small" id="rvok">✔ סמן כנבדק</button></div>
+      <div class="table-wrap"><table class="tbl"><thead><tr><th></th><th>תאריך</th><th>ספק</th><th>סכום</th><th>סעיף</th><th>מקור הסיווג</th><th>קובץ</th></tr></thead><tbody>
+      ${r.items.map(d => `<tr>
+        <td>${d.reviewed_at ? '✔' : `<input type="checkbox" data-rv="${d.id}">`}</td>
+        <td>${fmtDate(d.date)}</td><td>${e(d.contact_name || '')}${d.description ? `<div class="muted small">${e(d.description.slice(0, 60))}</div>` : ''}</td>
+        <td class="num">${money(d.total)}</td>
+        <td><select data-acc="${d.id}">${exp.map(a => `<option value="${a.id}" ${a.id === d.account_id ? 'selected' : ''}>${e(a.code)} · ${e(a.name)}</option>`).join('')}</select></td>
+        <td class="small">${e(SRC[d.class_src] || '')}${d.reviewed_by ? `<div class="muted">נבדק: ${e(d.reviewed_by)}</div>` : ''}</td>
+        <td>${d.file_name ? `<a href="${C(`/documents/${d.id}/file`)}" target="_blank">📄</a>` : ''}</td></tr>`).join('')}
+      </tbody></table></div>` : `<div class="empty">${all ? 'עוד לא נרשמו הוצאות מתיבת הקליטה.' : 'הכל נבדק. 🎉'}</div>`}</div>`;
+  $$('[data-acc]', el).forEach(s => s.onchange = async () => { try { await post(C(`/review/${s.dataset.acc}/account`), { account_id: Number(s.value) }); toast('הסעיף עודכן — ולפעם הבאה התוכנה תדע'); render(); } catch (ex) { fail(ex); render(); } });
+  if ($('#rvall', el)) $('#rvall', el).onchange = (ev) => $$('[data-rv]', el).forEach(c => c.checked = ev.target.checked);
+  if ($('#rvok', el)) $('#rvok', el).onclick = async () => { const ids = $$('[data-rv]', el).filter(c => c.checked).map(c => Number(c.dataset.rv)); if (!ids.length) return toast('סמן קודם שורות', true); try { const x = await post(C('/review/ok'), { ids }); toast(`${x.done} סומנו כנבדקו`); render(); } catch (ex) { fail(ex); } };
+}
+
 async function viewDocOf(companyId, docId) {
   if (state.cid !== companyId) { state.cid = companyId; localStorage.setItem('cid', companyId); await loadAccounts(); }
   location.hash = '#/expenses'; setTimeout(() => viewDoc(docId), 300);
 }
+
+// "על מה הכסף?" — מי שאינו מנהל חשבונות בוחר במילים פשוטות, והתוכנה מוצאת את הסעיף
+const PURPOSES = [
+  ['🍽', 'אוכל וכיבוד', ['כיבוד', 'אירוח', 'מזון']],
+  ['🏟', 'אולם / מקום לפעילות', ['אולמות', 'מתקני', 'שכר דירה', 'שכירות']],
+  ['👕', 'ציוד לפעילות', ['ציוד ותלבושות', 'ציוד']],
+  ['🚌', 'נסיעות והסעות', ['נסיעות', 'הסעות', 'תחבורה']],
+  ['⛽', 'דלק ורכב', ['דלק', 'אחזקת רכב', 'רכב']],
+  ['🧑‍🏫', 'מאמנים / שופטים', ['שיפוט', 'מאמנים']],
+  ['🖇', 'משרד', ['משרדיות', 'משרד']],
+  ['💻', 'תוכנה ומחשב', ['תוכנה', 'מחשוב']],
+  ['📞', 'טלפון ואינטרנט', ['טלפון', 'אינטרנט']],
+  ['💡', 'חשמל ומים', ['חשמל', 'מים']],
+  ['⚖', 'רו״ח / עו״ד / יועץ', ['מקצועיים', 'ייעוץ', 'יעוץ']],
+  ['🛡', 'ביטוח', ['ביטוח']],
+  ['📣', 'פרסום', ['פרסום', 'שיווק']],
+  ['🏛', 'אגרות ומיסים', ['אגרות', 'מיסים']],
+  ['📦', 'סחורה / חומרים', ['קניות', 'חומרים']],
+  ['❓', 'משהו אחר', ['שונות']],
+];
+const purposeChips = (accounts) => { const seen = new Set(); return PURPOSES.map(([ic, lbl, words]) => {
+  const a = words.map(w => accounts.find(a => a.active && ['cogs', 'expense', 'finance', 'other'].includes(a.type) && a.name.includes(w))).find(Boolean);
+  if (!a || seen.has(a.id)) return null; seen.add(a.id); return { ic, lbl, id: a.id, name: a.name }; }).filter(Boolean); };
+const CLASS_SRC = { learned: '✔ כמו בפעם הקודמת אצל הספק הזה', ai: '✨ התוכנה הציעה לפי מה שכתוב בחשבונית', ai_unsure: '❓ התוכנה לא בטוחה — בחרו למטה על מה הכסף' };
 
 async function inboxModal(it) {
   const x = it.extracted || {};
@@ -1653,7 +1705,8 @@ async function inboxModal(it) {
         <label class="f"><span id="totlbl">סכום כולל מע"מ</span><input name="total" type="number" step="0.01" value="${e(x.total)}"></label>
         <label class="f vatrow">מתוכו מע"מ<input name="vat" type="number" step="0.01" value="${e(x.vat)}"></label>
         <div class="full small fxrow" id="fxils"></div>
-        <label class="f full">סוג ההוצאה<select name="account_id">${accOpts(x.account_id)}</select></label>
+        <div class="f full"><span>על מה הכסף?</span><div class="chips" id="chips"></div><span class="hint" id="clshint">${e(CLASS_SRC[x.class_src] || (x.account_id ? '' : 'בחרו במילים פשוטות — התוכנה תדע לאיזה סעיף זה שייך'))}</span></div>
+        <label class="f full">סוג ההוצאה (הסעיף בהנהלת החשבונות)<select name="account_id">${accOpts(x.account_id)}</select></label>
         <label class="f">קיזוז מע"מ<select name="vat_deductible_pct">${VAT_DED.map(([v, l]) => `<option value="${v}" ${Number(v) === Number(x.vat_deductible_pct ?? 100) ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <label class="f">מספר הקצאה<input name="allocation_number" value="${e(x.allocation_number)}"></label>
         ${cards.length ? `<label class="f full">שולם בכרטיס<select name="card_id">${cardSel()}</select><span class="hint">כרטיס של ישות אחרת ← נרשם אוטומטית מי חייב למי (הלוואת בעלים / חוב לחברה).${x.card_last4 ? ` בחשבונית מופיע כרטיס ${e(x.card_last4)}${x.card_last4_alt ? ' / ' + e(x.card_last4_alt) : ''}${x.card_wallet ? ' (ארנק דיגיטלי)' : ''}.` : ''}</span></label>` : ''}
@@ -1668,6 +1721,10 @@ async function inboxModal(it) {
       const f = $('#xf', m);
       const sync = () => { $('#docfields', m).style.display = ['purchase_invoice', 'purchase_credit'].includes(f.kind.value) ? '' : 'none'; $('#ok', m).textContent = ['purchase_invoice', 'purchase_credit'].includes(f.kind.value) ? 'אשר ורשום הוצאה' : f.kind.value === 'bill' ? 'אשר והעבר למרכז התשלומים' : 'אשר ושמור בארכיון'; if (f.card_id) f.card_id.closest('label').style.display = f.kind.value === 'purchase_invoice' ? '' : 'none'; };
       f.kind.onchange = sync; sync();
+      // כפתורי "על מה הכסף?"
+      const chipsDraw = () => { const sel = Number(f.account_id.value); $('#chips', m).innerHTML = purposeChips(accounts).map(c => `<button type="button" data-acc="${c.id}" class="${c.id === sel ? 'on' : ''}" title="${e(c.name)}">${c.ic} ${e(c.lbl)}</button>`).join('');
+        $$('[data-acc]', m).forEach(b => b.onclick = () => { f.account_id.value = b.dataset.acc; userPicked = true; chipsDraw(); $('#clshint', m).textContent = `נרשם כ: ${b.title}`; }); };
+      let userPicked = false; f.account_id.addEventListener('change', () => { userPicked = true; chipsDraw(); }); chipsDraw();
       // מטבע חוץ: שער יציג מבנק ישראל לתאריך החשבונית, והסכום בשקלים
       const fxShow = () => { const cur = f.currency.value; const foreign = cur !== 'ILS';
         $$('.fxrow', m).forEach(x => x.style.display = foreign ? '' : 'none'); $('.vatrow', m).style.display = foreign ? 'none' : '';
@@ -1680,12 +1737,13 @@ async function inboxModal(it) {
         catch (ex) { $('#fxinfo', m).textContent = 'לא הצלחתי להביא שער — אפשר להקליד ידנית'; }
         fxShow(); };
       f.currency.onchange = fxLoad; f.date.addEventListener('change', fxLoad); f.total.addEventListener('input', fxShow); f.fx_rate.addEventListener('input', fxShow); fxLoad();
-      f.company_id.onchange = async () => { companyId = Number(f.company_id.value); accounts = companyId ? await accFor(companyId) : []; f.account_id.innerHTML = accOpts(null); };
+      f.company_id.onchange = async () => { companyId = Number(f.company_id.value); accounts = companyId ? await accFor(companyId) : []; f.account_id.innerHTML = accOpts(null); userPicked = true; chipsDraw(); };
       if ($('#reread', m)) $('#reread', m).onclick = async () => { try { await post(`/api/inbox/${it.id}/extract`); close(); toast('נקרא מחדש'); render(); } catch (ex) { fail(ex); } };
       $('#ok', m).onclick = async () => {
         const d = formData(f);
         if (!d.company_id) return toast('בחר חברה', true);
-        const body = { company_id: Number(d.company_id), kind: d.kind, note: d.note, card_id: d.card_id !== undefined ? Number(d.card_id) : undefined };
+        const body = { company_id: Number(d.company_id), kind: d.kind, note: d.note, card_id: d.card_id !== undefined ? Number(d.card_id) : undefined,
+          class_src: userPicked || Number(d.account_id) !== Number(x.account_id) ? 'user' : (x.class_src || 'user') };
         if (['purchase_invoice', 'purchase_credit'].includes(d.kind)) {
           if (!d.contact_name || !d.total || !d.account_id || !d.date) return toast('מלא ספק, תאריך, סכום וסוג הוצאה', true);
           body.document = { contact_name: d.contact_name, contact_tax_id: d.contact_tax_id, date: d.date, number: d.number, total: d.total, account_id: d.account_id,

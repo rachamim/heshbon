@@ -517,6 +517,7 @@ function open(file) {
   )`);
   db.exec(`CREATE TABLE IF NOT EXISTS payees (name TEXT PRIMARY KEY, kind TEXT, pay_url TEXT)`);
   require('./taxparams').seed(db);
+  require('./classify').init(db);
   return db;
 }
 

@@ -5,6 +5,7 @@ const path = require('path');
 const crypto = require('crypto');
 const L = require('./ledger');
 const D = require('./documents');
+const C = require('./classify');
 
 const ACCEPT = /\.(pdf|png|jpe?g|webp|gif|heic)$/i;
 
@@ -36,7 +37,7 @@ function list(db, { status = 'new', company_id, entity } = {}) {
   else if (entity) { where.push('i.company_id = ?'); args.push(Number(entity)); }
   return db.prepare(`SELECT i.*, c.name AS company_name FROM inbox_items i LEFT JOIN companies c ON c.id = i.company_id
     WHERE ${where.join(' AND ')} ORDER BY i.received_at DESC, i.id DESC LIMIT 500`).all(...args)
-    .map(r => ({ ...r, extracted: r.extracted ? JSON.parse(r.extracted) : null }));
+    .map(r => { const x = { ...r, extracted: r.extracted ? JSON.parse(r.extracted) : null }; x.ready = C.ready(x); return x; });
 }
 
 // מסמכים שעוד לא שויכו לישות: מנסים שוב לפי מה שנקרא בהם (למשל אחרי שנפתח משק בית או נוספה חברה)
@@ -52,6 +53,15 @@ function reguess(db) {
   const rows = db.prepare(`SELECT id, extracted FROM inbox_items WHERE status = 'new' AND company_id IS NULL AND extracted IS NOT NULL`).all();
   let n = 0;
   for (const r of rows) { let ex; try { ex = JSON.parse(r.extracted); } catch { continue; } const c = guessCompany(db, ex); if (c) { db.prepare('UPDATE inbox_items SET company_id = ? WHERE id = ? AND company_id IS NULL').run(c, r.id); n++; } }
+  // ספקים שנלמדו בינתיים ← מעדכנים גם מסמכים שכבר מחכים
+  const up = db.prepare('UPDATE inbox_items SET extracted = ? WHERE id = ?');
+  for (const r of db.prepare(`SELECT id, company_id, extracted FROM inbox_items WHERE status = 'new' AND company_id IS NOT NULL AND extracted IS NOT NULL`).all()) {
+    let ex; try { ex = JSON.parse(r.extracted); } catch { continue; }
+    if (ex.class_src === 'learned' && ex.class_n >= 1 && C.recall(db, r.company_id, ex.supplier_name, ex.supplier_tax_id)?.account_id === ex.account_id) continue;
+    const before = JSON.stringify([ex.account_id, ex.class_src, ex.vat_deductible_pct]);
+    C.apply(db, r.company_id, ex);
+    if (JSON.stringify([ex.account_id, ex.class_src, ex.vat_deductible_pct]) !== before) up.run(JSON.stringify(ex), r.id);
+  }
   return n;
 }
 
@@ -110,6 +120,8 @@ async function extract(db, FILES, AI, id) {
     const company = it.company_id || guessCompany(db, ex);
     // מספר החשבון שהוצע שייך לחברה שלפיה נבנתה הרשימה; אם החברה אחרת — לא משתמשים בו
     if (company && company !== cidForAccounts) delete ex.account_id;
+    // ספק שכבר אושר בעבר ← אותו סוג הוצאה כמו בפעם הקודמת
+    C.apply(db, company, ex);
     db.prepare('UPDATE inbox_items SET extracted = ?, extract_error = NULL, kind = COALESCE(kind, ?), company_id = ? WHERE id = ?').run(JSON.stringify(ex), kind, company, id);
     // חשבון לתשלום (חשמל, ארנונה, דוח...) ← נכנס גם למרכז התשלומים
     if (kind === 'bill') { try { require('./bills').fromInbox(db, { ...it, company_id: company }, ex); } catch { } }
@@ -159,7 +171,12 @@ function approve(db, id, body) {
     if (kind === 'purchase_invoice' || kind === 'purchase_credit') {
       const doc = body.document || {};
       const r = D.createDocument(db, companyId, { ...doc, kind, file_name: it.file_name });
-      docId = r.id; var preStartMsg = r.pre_start ? r.warnings[r.warnings.length - 1] : null;
+      docId = r.id;
+      // לומדים: הספק הזה ← סוג ההוצאה הזה. ומסמנים לבדיקת רואה החשבון
+      const made = db.prepare('SELECT account_id, vat_deductible_pct FROM documents WHERE id = ?').get(docId);
+      if (doc.account_id) C.learn(db, companyId, { name: doc.contact_name, taxId: doc.contact_tax_id, accountId: made.account_id, vatPct: made.vat_deductible_pct });
+      db.prepare('UPDATE documents SET class_src = ? WHERE id = ?').run(['learned', 'ai', 'ai_unsure', 'user'].includes(body.class_src) ? body.class_src : 'user', docId);
+      var preStartMsg = r.pre_start ? r.warnings[r.warnings.length - 1] : null;
       // שולם בכרטיס של ישות אחרת ← חוב בין הישויות (הלוואת בעלים / משיכת בעלים)
       const ex = it.extracted ? JSON.parse(it.extracted) : {};
       if (kind === 'purchase_invoice' && body.card_id !== '' && body.card_id !== 0) cross = require('./cards').onDocument(db, docId, body.card_id ? { cardId: body.card_id } : { last4: [ex.card_last4, ex.card_last4_alt].filter(Boolean) });
@@ -172,6 +189,18 @@ function approve(db, id, body) {
   return tx();
 }
 
+// "אשר את כל המוכנים": ספקים מוכרים וסיווג בטוח — בלחיצה אחת. מה שנכשל נשאר בתיבה
+function approveReady(db, ids = null) {
+  let items = list(db, { status: 'new' }).filter(C.ready);
+  if (Array.isArray(ids) && ids.length) { const set = new Set(ids.map(Number)); items = items.filter(i => set.has(i.id)); }
+  const out = { done: 0, failed: [] };
+  for (const it of items) {
+    try { approve(db, it.id, C.bodyFor(it)); out.done++; }
+    catch (ex) { out.failed.push({ id: it.id, name: (it.extracted || {}).supplier_name, error: ex.message }); }
+  }
+  return out;
+}
+
 function ignore(db, id) { db.prepare(`UPDATE inbox_items SET status = 'ignored' WHERE id = ? AND status = 'new'`).run(id); }
 function restore(db, id) {
   const it = db.prepare('SELECT * FROM inbox_items WHERE id = ?').get(id);
@@ -179,4 +208,4 @@ function restore(db, id) {
   db.prepare(`UPDATE inbox_items SET status = 'new' WHERE id = ?`).run(id);
 }
 
-module.exports = { unreadCount, releaseAll, reguess, ACCEPT, addFile, list, counts, extract, extractPending, update, approve, ignore, restore, guessCompany, mimeOf };
+module.exports = { approveReady, unreadCount, releaseAll, reguess, ACCEPT, addFile, list, counts, extract, extractPending, update, approve, ignore, restore, guessCompany, mimeOf };
