@@ -83,6 +83,9 @@ function createApp(db) {
   // קישור צפייה ללקוח (בלי כניסה) — מסמך ממוחשב / הצעת מחיר עם אישור
   // מרכז לקוחות: התקנות לקוחות מדווחות לכאן (מוגן בסוד משותף HUB_TOKEN)
   const HUB = require('./src/hub'); HUB.ensure(db);
+  const MOD = require('./src/modules'); MOD.ensure(db);
+  // מפתח ציבורי לאימות כניסה למודולים (ציבורי בכוונה: הוא רק מאמת חתימה)
+  app.get('/modules/pubkey', (req, res) => { res.type('text/plain').send(MOD.publicKey(db)); });
   app.post('/hub/request', express.json({ limit: '100kb' }), (req, res) => { try { if (HUB.role() !== 'hub' || !HUB.tokenOk(req)) return res.status(403).json({ error: 'אין הרשאה' }); res.json(HUB.receiveRequest(db, req.body.client, req.body.request || {})); } catch (e) { res.status(e.status || 500).json({ error: e.message }); } });
   app.post('/hub/sync', express.json({ limit: '50kb' }), (req, res) => { try { if (HUB.role() !== 'hub' || !HUB.tokenOk(req)) return res.status(403).json({ error: 'אין הרשאה' }); HUB.upsertClient(db, req.body.client); res.json(HUB.answersFor(db, req.body.client.install_id)); } catch (e) { res.status(e.status || 500).json({ error: e.message }); } });
   app.get('/d/:token', (req, res) => { const S2 = require('./src/sales'); const html = /^[a-f0-9]{32}$/.test(req.params.token) ? S2.shareHtml(db, req.params.token) : null; if (!html) return res.status(404).send('המסמך לא נמצא'); res.type('html').send(html); });
@@ -311,7 +314,18 @@ function createApp(db) {
 
   // ---------- חברות ולוח בקרה ----------
   app.get('/api/companies', h((req) => db.prepare(`SELECT c.*, CASE WHEN c.entity_type = 'household' THEN (SELECT hints FROM parties WHERE id = c.owner_party_id) ELSE (SELECT hints FROM parties WHERE kind = 'company' AND company_id = c.id LIMIT 1) END AS hints
-    FROM companies c ORDER BY c.active DESC, c.name`).all().filter(c => canSee(req, c.id))));
+    FROM companies c ORDER BY c.active DESC, c.name`).all().filter(c => canSee(req, c.id)).map(c => ({ ...c, modules: MOD.enabled(db, c.id) }))));
+  // מודולים לחברה (תוכנות נוספות לפי תחום הפעילות)
+  app.get('/api/c/:cid/modules', h((req) => MOD.list(db, cid(req))));
+  app.put('/api/c/:cid/modules', h((req) => { adminOnly(req); const id = cid(req); const on = MOD.set(db, id, req.body.modules, req.user.username); DB.audit(db, id, 'company.modules', { modules: on }); return { ok: true, modules: on }; }));
+  app.post('/api/c/:cid/modules/:mod/open', h((req) => {
+    const id = cid(req); const mod = String(req.params.mod);
+    if (!MOD.enabled(db, id).includes(mod)) throw L.httpErr(400, 'המודול לא פעיל לחברה הזו');
+    const company = db.prepare('SELECT id, name FROM companies WHERE id = ?').get(id);
+    const issuer = (process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+    DB.audit(db, id, 'module.open', { module: mod, username: req.user.username });
+    return { url: MOD.openUrl(db, { user: req.user, company, module: mod, issuer }) };
+  }));
   app.post('/api/companies', h((req) => (adminOnly(req), { id: L.createCompany(db, req.body) })));
   app.put('/api/companies/:cid', h((req) => { adminOnly(req); L.updateCompany(db, cid(req), req.body); return { ok: true }; }));
 

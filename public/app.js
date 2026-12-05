@@ -67,6 +67,7 @@ const formData = (form) => Object.fromEntries(new FormData(form).entries());
 // ---------- מצב ----------
 const state = { authed: false, needsSetup: false, companies: [], cid: Number(localStorage.getItem('cid')) || null, accounts: [], route: '' };
 const company = () => state.companies.find(c => c.id === state.cid);
+const MODULE_LABELS = { metal: '🛠️ תכנון ותמחור מתכות' };
 const isNP = () => (company() || {}).entity_type === 'nonprofit';
 const isExempt = () => (company() || {}).entity_type === 'exempt';
 const isHome = () => (company() || {}).entity_type === 'household';
@@ -162,6 +163,7 @@ async function render() {
       <div class="logo"><img class="mark" src="/kolmus-mark.png" alt=""><span style="white-space:nowrap">קולמוס חשבונות</span><button type="button" class="mnav" id="mnav">☰ תפריט</button></div>
       <select id="company-select">${state.companies.map(c => `<option value="${c.id}" ${c.id === state.cid ? 'selected' : ''}>${e(c.name)}${c.active ? '' : ' (לא פעילה)'}</option>`).join('')}
         ${state.user?.role === 'admin' ? '<option value="new">+ חברה חדשה…</option>' : ''}</select>
+      ${(company()?.modules || []).length ? `<div class="modbtns">${company().modules.map(m => `<button type="button" class="small modopen" data-mod="${e(m)}">${MODULE_LABELS[m] || e(m)} ↗</button>`).join('')}</div>` : ''}
       ${navHtml(route)}
     </aside>
     <main class="main"><div class="helpbar no-print"><input id="helpq" type="search" autocomplete="off" placeholder="🔎 מה רוצים לעשות? למשל: לחבר מייל, להעלות תנועות בנק, עובד חדש"><div id="helpres" class="helpres" hidden></div></div><div id="upd"></div><div id="page"><div class="muted">טוען…</div></div></main></div>`;
@@ -171,6 +173,11 @@ async function render() {
     state.cid = Number(ev.target.value); localStorage.setItem('cid', state.cid); await loadAccounts(); render();
   };
   $('#logout').onclick = async () => { await post('/api/logout'); state.authed = false; render(); };
+  $$('.modopen').forEach(btn => btn.onclick = async () => {
+    // פותחים חלון מיד (לפני הבקשה) כדי שהדפדפן לא יחסום אותו כחלון קופץ
+    const w = window.open('about:blank', '_blank');
+    try { const r = await post(C(`/modules/${btn.dataset.mod}/open`), {}); if (w) w.location.href = r.url; else location.href = r.url; } catch (ex) { if (w) w.close(); fail(ex); }
+  });
   bindNav();
   bindHelpSearch();
   document.title = `${title} · קולמוס חשבונות`;
@@ -1424,7 +1431,12 @@ async function pageSettings(el) {
       : `<p>מתחברים פעם אחת עם הפרטים של האזור האישי ברשות המסים (מי שמורשה לפעול בשם החברה). מאז, כל חשבונית שחייבת מספר הקצאה מקבלת אותו לבד. את החיבור מחדשים כל כ-3 חודשים — התוכנה תזכיר.</p>
         <p class="small muted">לפני החיבור, באתר רשות המסים: רישום לשירותים הדיגיטליים, ולחברה בע"מ או שותפות — גם "רישום פרטי תאגיד" באזור האישי.</p>
         ${state.user?.role === 'admin' ? '<button class="primary" id="itago">התחבר לרשות המסים</button>' : '<p class="small">רק מנהל יכול לחבר.</p>'}`}</div>`;
-    st.innerHTML = `<div class="card">${companyForm(company())}<div class="actions"><button class="primary" id="s">שמור</button></div></div>${itaCard}`;
+    const mods = await api(C('/modules')).catch(() => []);
+    const modCard = !mods.length ? '' : `<div class="card"><h2>🧩 תוכנות נוספות לחברה</h2><p class="muted small">לפי תחום הפעילות של החברה. מודול פעיל מופיע ככפתור מתחת לבחירת החברה, ונפתח בלי להתחבר שוב.</p>
+      ${mods.map(m => `<label class="row" style="gap:8px;align-items:flex-start"><input type="checkbox" class="modon" value="${e(m.id)}" ${m.on ? 'checked' : ''} ${state.user?.role === 'admin' ? '' : 'disabled'}><span><b>${e(m.icon)} ${e(m.name)}</b><br><span class="small muted">${e(m.desc)}</span></span></label>`).join('')}
+      ${state.user?.role === 'admin' ? '<div class="actions"><button id="mods">שמור מודולים</button></div>' : '<p class="small">רק מנהל יכול לשנות.</p>'}</div>`;
+    st.innerHTML = `<div class="card">${companyForm(company())}<div class="actions"><button class="primary" id="s">שמור</button></div></div>${modCard}${itaCard}`;
+    if ($('#mods')) $('#mods').onclick = async () => { try { await put(C('/modules'), { modules: $$('.modon', st).filter(x => x.checked).map(x => x.value) }); await loadCompanies(); toast('נשמר'); render(); } catch (ex) { fail(ex); } };
     if ($('#itago')) $('#itago').onclick = async () => { try { const r = await post(C('/ita/start'), {}); location.href = r.url; } catch (ex) { fail(ex); } };
     if ($('#itaoff')) $('#itaoff').onclick = async () => { if (!confirm('לנתק את החברה מרשות המסים? חשבוניות חדשות לא יקבלו מספר הקצאה אוטומטית.')) return; try { await del(C('/ita')); toast('נותק'); render(); } catch (ex) { fail(ex); } };
     $('#s').onclick = async () => { const f = $('#cf'); if (!f.reportValidity()) return; const d = formData(f); d.active = f.active.checked ? 1 : 0; try { await put(`/api/companies/${state.cid}`, d); await loadCompanies(); toast('נשמר'); render(); } catch (ex) { fail(ex); } };
