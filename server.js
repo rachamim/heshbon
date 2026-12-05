@@ -85,6 +85,7 @@ function createApp(db) {
   const HUB = require('./src/hub'); HUB.ensure(db);
   const MOD = require('./src/modules'); MOD.ensure(db);
   const LEADS = require('./src/leads'); LEADS.ensure(db);
+  const METAL = require('./src/metalsync');
   // בקשות להצעת מחיר שלא נשלחו (המודול לא היה זמין) — ניסיון חוזר כל 10 דקות
   setInterval(() => LEADS.flush(db).catch(() => { }), 10 * 60_000).unref();
   // מפתח ציבורי לאימות כניסה למודולים (ציבורי בכוונה: הוא רק מאמת חתימה)
@@ -508,7 +509,11 @@ app.post('/api/inbox/approve-ready', h((req) => {
   let ids = req.body && req.body.ids;
   // משתמש עם הרשאה לחלק מהחברות — מאשרים רק מסמכים של החברות שלו
   if (a) { const ok = require('./src/inbox').list(db, { status: 'new' }).filter(i => i.ready && a.includes(i.company_id)).map(i => i.id); ids = Array.isArray(ids) && ids.length ? ids.filter(x => ok.includes(Number(x))) : ok; if (!ids.length) return { done: 0, failed: [] }; }
-  return require('./src/inbox').approveReady(db, ids);
+  const cand = Array.isArray(ids) && ids.length ? ids.map(Number) : require('./src/inbox').list(db, { status: 'new' }).filter(i => i.ready).map(i => i.id);
+  const out = require('./src/inbox').approveReady(db, ids);
+  // חשבוניות ספקים שאושרו ← מחירון החומר במודול המתכות (רק לחברה שהמודול פעיל לה; מה שלא אושר מדולג)
+  for (const id of cand) METAL.supplierInvoice(db, FILES, id);
+  return out;
 }));
 app.get('/api/c/:cid/review', h((req) => {
   const CL = require('./src/classify'); const c = cid(req);
@@ -581,7 +586,7 @@ app.post('/api/inbox/read-all', h((req) => {
     res.type(it.mime || 'application/octet-stream').sendFile(path.join(FILES, path.basename(it.file_name)));
   });
   app.put('/api/inbox/:id', h((req) => { IN.update(db, Number(req.params.id), req.body); return { ok: true }; }));
-  app.post('/api/inbox/:id/approve', h((req) => IN.approve(db, Number(req.params.id), req.body)));
+  app.post('/api/inbox/:id/approve', h((req) => { const r = IN.approve(db, Number(req.params.id), req.body); METAL.supplierInvoice(db, FILES, Number(req.params.id)); return r; }));
   app.post('/api/inbox/:id/ignore', h((req) => { IN.ignore(db, Number(req.params.id)); return { ok: true }; }));
   app.post('/api/inbox/:id/restore', h((req) => { IN.restore(db, Number(req.params.id)); return { ok: true }; }));
   app.post('/api/inbox/:id/extract', h(async (req) => {
@@ -786,6 +791,9 @@ app.post('/api/inbox/read-all', h((req) => {
   // הרצה ידנית של המשימות האוטומטיות (מנהל)
   app.post('/api/sales/run-now', h(async (req) => { adminOnly(req); const b = baseOf(req); return { reminders: await S.runReminders(db, smtpSend, b), recurring: await S.runRecurring(db, D, smtpSend, b), cpa: await S.runCpaAuto(db, X, FILES, smtpSend) }; }));
   app.salesDaily = async () => { const b = baseStored(); if (!b) return; try { await S.runRecurring(db, D, smtpSend, b); } catch { } try { await S.runReminders(db, smtpSend, b); } catch { } try { await S.runCpaAuto(db, X, FILES, smtpSend); } catch { } };
+  // מודול המתכות: הצעות שאושרו נפתחות כאן כהצעה מאושרת, ותזכורת מעקב יומית. רק כשהמודול מוצע בהתקנה (MODULES=metal) ופעיל לחברה
+  METAL.ensure(db);
+  if (MOD.offered().includes('metal')) { const ms = () => METAL.sync(db, S, smtpSend).catch(() => { }); setTimeout(ms, 30_000).unref(); setInterval(ms, 10 * 60_000).unref(); }
 
   app.get('/api/documents/:id/reminder', h((req) => SV.reminderText(db, Number(req.params.id))));
   // נשלח רק בלחיצה של אדם, לכתובת שהוא אישר
