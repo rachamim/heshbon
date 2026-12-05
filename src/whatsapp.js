@@ -5,6 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const Inbox = require('./inbox');
+const Leads = require('./leads');
 
 let W = null; // הספרייה נטענת רק כשצריך
 const lib = () => (W = W || require('@whiskeysockets/baileys'));
@@ -78,12 +79,15 @@ async function onMessages(id, ev) {
   for (const m of ev.messages || []) {
     try {
       if (!m.message || m.key.remoteJid === 'status@broadcast') continue;
-      const media = mediaOf(m); if (!media) continue;
+      const media = mediaOf(m);
       const jid = m.key.remoteJid; const key = ckey(id, jid);
       const chatName = m.pushName || jid.split('@')[0];
+      // הודעת טקסט: רק בדיקה אם זו בקשה להצעת מחיר (למודול המתכות, אם הופעל)
+      if (!media) { Leads.fromWhatsApp(db, m, chatName).catch((e) => console.error('lead wa', e.message)); continue; }
       noteChat(db, key, jid.endsWith('@g.us') ? null : chatName);
-      if (!wanted(cfg, key, media.kind)) continue;
+      if (!wanted(cfg, key, media.kind)) { Leads.fromWhatsApp(db, m, chatName).catch(() => { }); continue; }
       const buffer = await download(m, 'buffer', {});
+      Leads.fromWhatsApp(db, m, chatName, { name: media.name, mime: media.mime, buffer }).catch(() => { });
       const nid = Inbox.addFile(db, FILES, { buffer, name: media.name, mime: media.mime, source: 'whatsapp', from: `ווטסאפ: ${chatName}`, subject: media.caption || null, date: new Date((Number(m.messageTimestamp) || Date.now() / 1000) * 1000).toISOString() });
       if (nid && ctx.AI && ctx.AI.enabled()) Inbox.extractPending(db, FILES, ctx.AI).catch(() => { });
     } catch (e) { console.error('whatsapp message', e.message); }

@@ -80,6 +80,8 @@ async function sync(db, FILES, conn) {
           });
           if (id) added++;
         }
+        // בקשה להצעת מחיר → מודול המתכות של החברה (רק אם הופעל לחברה כלשהי)
+        await require('./leads').fromMail(db, cfg, mail).catch((e) => console.error('lead mail', e.message));
         state.lastUid = Math.max(Number(state.lastUid || 0), msg.uid);
       }
     } finally { lock.release(); }

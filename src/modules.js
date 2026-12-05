@@ -55,4 +55,8 @@ function openUrl(db, opts) {
   return `${m.url().replace(/\/+$/, '')}/sso?t=${encodeURIComponent(token(db, opts))}`;
 }
 
-module.exports = { CATALOG, offered, ensure, enabled, list, set, publicKey, token, openUrl };
+// חתימה על הודעה מהשרת למודול (למשל בקשה להצעת מחיר שנקלטה במייל)
+const sign = (db, buf) => b64u(crypto.sign(null, buf, crypto.createPrivateKey(keys(db).private_pem)));
+const urlOf = (module) => CATALOG[module] ? CATALOG[module].url().replace(/\/+$/, '') : null;
+
+module.exports = { CATALOG, offered, sign, urlOf, ensure, enabled, list, set, publicKey, token, openUrl };
