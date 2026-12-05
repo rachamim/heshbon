@@ -206,3 +206,6 @@ details summary { cursor: pointer; color: var(--muted); }
 .chips button { border-radius: 16px; padding: 4px 10px; font-size: 13px; }
 .chips button.on { background: var(--brand); color: #fff; border-color: var(--brand); }
 .pill-bad { display: inline-block; background: #fde8e8; color: #8a1c1c; border-radius: 10px; font-size: 12px; padding: 0 7px; font-weight: bold; white-space: nowrap; }
+/* כפתורי מודולים לחברה (מתחת לבחירת החברה) */
+.side .modbtns { display: flex; flex-direction: column; gap: 6px; margin: -6px 16px 14px; }
+.side .modbtns button { background: #1d6b4f; color: #fff; border: 0; text-align: start; }
