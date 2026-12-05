@@ -84,6 +84,9 @@ function createApp(db) {
   // מרכז לקוחות: התקנות לקוחות מדווחות לכאן (מוגן בסוד משותף HUB_TOKEN)
   const HUB = require('./src/hub'); HUB.ensure(db);
   const MOD = require('./src/modules'); MOD.ensure(db);
+  const LEADS = require('./src/leads'); LEADS.ensure(db);
+  // בקשות להצעת מחיר שלא נשלחו (המודול לא היה זמין) — ניסיון חוזר כל 10 דקות
+  setInterval(() => LEADS.flush(db).catch(() => { }), 10 * 60_000).unref();
   // מפתח ציבורי לאימות כניסה למודולים (ציבורי בכוונה: הוא רק מאמת חתימה)
   app.get('/modules/pubkey', (req, res) => { res.type('text/plain').send(MOD.publicKey(db)); });
   app.post('/hub/request', express.json({ limit: '100kb' }), (req, res) => { try { if (HUB.role() !== 'hub' || !HUB.tokenOk(req)) return res.status(403).json({ error: 'אין הרשאה' }); res.json(HUB.receiveRequest(db, req.body.client, req.body.request || {})); } catch (e) { res.status(e.status || 500).json({ error: e.message }); } });
