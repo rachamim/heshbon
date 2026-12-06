@@ -70,6 +70,11 @@ test('דוח יומי: תזרים משולב, צ\'קים, אזהרות ותזכ�
   // יתרה שיורדת למינוס בתזרים ← אזהרה אדומה
   const r2 = MR.compose(db, c1, { ...reply, cash: { weeks: Array.from({ length: 8 }, (_, i) => ({ in: 0, out: i === 1 ? -40000 : 0 })), totals: { in: 0, overdue: 0 } }, warnings: [] }, { today, base: '', metalUrl: '' });
   assert.ok(r2.warnings.some(w => w.level === 'high' && /למינוס/.test(w.text)));
+  // חשבון במסגרת אשראי: מתריעים על חריגה מהמסגרת, לא על עצם המינוס
+  db.prepare('UPDATE bank_accounts SET credit_limit = ? WHERE id = ?').run(1000000, ba);
+  const r4 = MR.compose(db, c1, { ...reply, cash: { weeks: Array.from({ length: 8 }, (_, i) => ({ in: 0, out: i === 1 ? -40000 : 0 })), totals: { in: 0, overdue: 0 } }, warnings: [] }, { today, base: '', metalUrl: '' });
+  assert.ok(r4.warnings.some(w => w.level === 'high' && /מסגרת האשראי/.test(w.text)), JSON.stringify(r4.warnings));
+  assert.match(r4.html, /פנוי במסגרת/);
   // בנק שלא נמשך אף פעם: לא מראים מינוס מדומה, אומרים שהיתרה לא ידועה
   db.prepare('DELETE FROM bank_pulls').run(); db.prepare('DELETE FROM bank_txns').run();
   const r3 = MR.compose(db, c1, { ...reply, warnings: [] }, { today, base: '', metalUrl: '' });

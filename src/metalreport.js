@@ -19,7 +19,11 @@ const SRC = { email: 'מייל', whatsapp: 'ווטסאפ' };
 function ensure(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS metal_report (company_id INTEGER PRIMARY KEY, day TEXT, bank_day TEXT, last_error TEXT)`);
   db.exec('CREATE TABLE IF NOT EXISTS bank_pulls (bank_account_id INTEGER PRIMARY KEY, at TEXT)');
+  // מסגרת אשראי בעו"ש (אגורות): לחשבון במינוס, ה"סכנה" היא חריגה מהמסגרת ולא מינוס עצמו
+  const cols = db.prepare('PRAGMA table_info(bank_accounts)').all().map(c => c.name);
+  if (cols.length && !cols.includes('credit_limit')) db.exec('ALTER TABLE bank_accounts ADD COLUMN credit_limit INTEGER DEFAULT 0');
 }
+const creditLimit = (db, cid) => { try { return sh(db.prepare(`SELECT COALESCE(SUM(credit_limit), 0) s FROM bank_accounts WHERE company_id = ? AND kind = 'bank'`).get(cid).s); } catch { return 0; } };
 
 // מתי עודכן כל חשבון בנק / כרטיס אשראי: משיכה אחרונה מהבנק או קובץ שנקלט, ואם אין — תאריך התנועה האחרונה
 function freshness(db, cid, today) {
@@ -40,7 +44,8 @@ const C = { ink: '#1b1f23', mute: '#6b7280', line: '#e5e7eb', bg: '#f4f5f7', red
 
 function compose(db, cid, r, { today, base, metalUrl }) {
   const nW = (r.cash && r.cash.weeks && r.cash.weeks.length) || 8;
-  const fc = CF.forecast(db, cid, { weeks: nW, today, minBalance: 0 });
+  const limit = creditLimit(db, cid);
+  const fc = CF.forecast(db, cid, { weeks: nW, today, minBalance: -limit * 100 });
   const fr = freshness(db, cid, today);
   const banks = fr.filter(a => a.kind !== 'credit_card');
   const bankKnown = banks.some(a => a.at);
@@ -62,10 +67,14 @@ function compose(db, cid, r, { today, base, metalUrl }) {
   else {
     const stale = fr.filter(a => a.age == null || a.age >= 2);
     if (stale.length) warn('mid', `לא עודכנו מהבנק: ${stale.map(a => `${a.name} (${a.at ? 'מאז ' + heDate(a.at) : 'אף פעם'})`).join(', ')}.`);
-    if (low && low.balance < 0) {
-      const causes = weeks.filter(w => w.from <= low.from && w.big).map(w => w.big).sort((a, b) => a.amount - b.amount).slice(0, 2).map(x => `${x.label} ${money(-x.amount)}`);
-      warn('high', `היתרה צפויה לרדת למינוס ${money(-low.balance)} בשבוע של ${heDate(low.from)}${causes.length ? '. בעיקר בגלל: ' + causes.join(', ') : ''}.`);
-    }
+    const causes = () => { const c = weeks.filter(w => w.from <= low.from && w.big).map(w => w.big).sort((a, b) => a.amount - b.amount).slice(0, 2).map(x => `${x.label} ${money(-x.amount)}`); return c.length ? '. בעיקר בגלל: ' + c.join(', ') : ''; };
+    if (limit > 0) {
+      const first = fc.alerts[0];
+      if (first) warn('high', `ב-${heDate(first.date)} החשבון יעבור את מסגרת האשראי (${money(limit)}): אחרי ${first.label.replace(/\s*\(.*?\)\s*/g, ' ').trim()} היתרה תהיה ${money(sh(first.balanceAfter))}. צריך להקדים גבייה או לדחות תשלום, אחרת תשלומים עלולים לחזור.`);
+      else if (low && low.balance < -limit) warn('high', `בשבוע של ${heDate(low.from)} היתרה צפויה לעבור את מסגרת האשראי: ${money(low.balance)} מול מסגרת ${money(limit)}${causes()}.`);
+      else if (low && low.balance < -limit * 0.9) warn('mid', `נשאר מעט מקום במסגרת: בשבוע של ${heDate(low.from)} יישארו ${money(limit + low.balance)} פנויים.`);
+      if (sh(fc.opening) < -limit * 0.9) warn('mid', `כבר היום החשבון כמעט בסוף המסגרת: פנוי למשיכה ${money(limit + sh(fc.opening))}.`);
+    } else if (low && low.balance < 0) warn('high', `היתרה צפויה לרדת למינוס ${money(-low.balance)} בשבוע של ${heDate(low.from)}${causes()}.`);
   }
   const cheques = CF.listCheques(db, cid, { status: 'pending' });
   const soon = cheques.filter(c => c.due_date <= addDays(today, 14));
@@ -91,15 +100,15 @@ function compose(db, cid, r, { today, base, metalUrl }) {
   const row = (cells, head) => `<tr>${cells.map((c, i) => `<td style="padding:7px 10px;${F}font-size:13px;${head ? `color:${C.mute};font-weight:700;border-bottom:1px solid ${C.line}` : `border-bottom:1px solid ${C.bg}`};text-align:${i ? 'left' : 'right'};white-space:nowrap">${c}</td>`).join('')}</tr>`;
   const li = (t, sub) => `<tr><td style="padding:8px 14px;${F}font-size:14px;color:${C.ink};border-bottom:1px solid ${C.bg}">${t}${sub ? `<div style="font-size:12px;color:${C.mute};margin-top:2px">${sub}</div>` : ''}</td></tr>`;
   const btn = (href, t) => `<a href="${esc(href)}" style="display:inline-block;background:${C.acc};color:#fff;text-decoration:none;${F}font-size:14px;font-weight:700;padding:10px 16px;border-radius:8px;margin:4px">${t}</a>`;
-  const neg = (n) => `<span style="color:${n < 0 ? C.red : C.ink}">${money(n)}</span>`;
+  const neg = (n) => `<span style="color:${(limit ? n < -limit : n < 0) ? C.red : (n < 0 ? C.amber : C.ink)};${limit && n < -limit ? 'font-weight:700' : ''}">${money(n)}</span>`;
 
   let H = `<!DOCTYPE html><html dir="rtl" lang="he"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
 <body style="margin:0;padding:0;background:${C.bg}" dir="rtl"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${C.bg}" dir="rtl"><tr><td align="center" style="padding:16px 8px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px" dir="rtl">
 <tr><td style="padding:4px 20px 14px;${F}"><div style="font-size:13px;color:${C.mute}">דוח בוקר · ${esc(dateHe)}</div><div style="font-size:22px;font-weight:700;color:${C.ink}">${esc(r.company || '')}</div></td></tr>`;
   // מספרים ראשיים
-  H += card(`<tr>${tile('בבנק היום', bankKnown ? money(sh(fc.opening)) : 'לא ידוע', bankKnown ? (fc.opening < 0 ? C.red : C.ink) : C.mute, bankKnown ? '' : 'הבנק לא נמשך')}
-${tile(bankKnown ? `הכי נמוך ב-${nW} שבועות` : `נטו ב-${nW} שבועות`, bankKnown ? money(low ? low.balance : 0) : money(bal), (bankKnown ? (low && low.balance) : bal) < 0 ? C.red : C.green, bankKnown && low ? 'בשבוע של ' + heDate(low.from) : 'נכנס פחות יוצא')}
+  H += card(`<tr>${tile('בבנק היום', bankKnown ? money(sh(fc.opening)) : 'לא ידוע', bankKnown ? (fc.opening < 0 ? C.red : C.ink) : C.mute, bankKnown ? (limit ? `פנוי במסגרת ${money(limit + sh(fc.opening))}` : '') : 'הבנק לא נמשך')}
+${tile(bankKnown ? `הכי נמוך ב-${nW} שבועות` : `נטו ב-${nW} שבועות`, bankKnown ? money(low ? low.balance : 0) : money(bal), (bankKnown ? (low && low.balance) : bal) < -limit ? C.red : ((bankKnown ? (low && low.balance) : bal) < 0 ? C.amber : C.green), bankKnown && low ? 'בשבוע של ' + heDate(low.from) + (limit ? ` · מסגרת ${money(limit)}` : '') : 'נכנס פחות יוצא')}
 ${tile('צפוי מהזמנות', money((r.cash && r.cash.totals && r.cash.totals.in) || 0), C.ink, (r.cash && r.cash.totals && r.cash.totals.overdue) ? `${money(r.cash.totals.overdue)} באיחור` : 'כולל מע"מ')}</tr>`);
   // ממה לחשוש
   H += h2('ממה לחשוש');

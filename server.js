@@ -798,7 +798,9 @@ app.post('/api/inbox/read-all', h((req) => {
   // דוח יומי לבעלים ב-7:00 + תזכורת בוקר למשוך בנק ואשראי (נמענים נקבעים במודול המתכות)
   const MR = require('./src/metalreport'); MR.ensure(db);
   if (MOD.offered().includes('metal')) { const mr = () => MR.daily(db, smtpSend, { base: baseStored() }).catch(() => { }); setTimeout(mr, 60_000).unref(); setInterval(mr, 10 * 60_000).unref(); }
-  app.post('/api/metal/report/send', h(async (req) => { adminOnly(req); const n = await MR.daily(db, smtpSend, { base: baseStored(), force: true, onlyCompany: Number(req.body && req.body.company) || null }); return { sent: n }; }));
+  // מסגרת אשראי לחשבון בנק (₪): הדוח היומי מתריע על חריגה ממנה
+  app.put('/api/c/:cid/bank-accounts/:id/limit', h((req) => { const amt = Math.max(0, Number(req.body && req.body.limit) || 0); const r = db.prepare('UPDATE bank_accounts SET credit_limit = ? WHERE id = ? AND company_id = ?').run(Math.round(amt * 100), Number(req.params.id), cid(req)); if (!r.changes) throw L.httpErr(404, 'חשבון לא נמצא'); return { ok: true, limit: amt }; }));
+  app.post('/api/metal/report/send',h(async (req) => { adminOnly(req); const n = await MR.daily(db, smtpSend, { base: baseStored(), force: true, onlyCompany: Number(req.body && req.body.company) || null }); return { sent: n }; }));
 
   app.get('/api/documents/:id/reminder', h((req) => SV.reminderText(db, Number(req.params.id))));
   // נשלח רק בלחיצה של אדם, לכתובת שהוא אישר
