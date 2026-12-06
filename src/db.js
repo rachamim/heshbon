@@ -521,6 +521,7 @@ function open(file) {
   require('./missing').init(db);
   require('./donations').init(db);
   require('./alerts').init(db);
+  require('./migrate').init(db);
   return db;
 }
 
