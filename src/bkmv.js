@@ -43,6 +43,7 @@ function parse(buffer) {
     if (code === 'B110') {
       const r = slice(l, B110);
       accounts.push({ code: r.acct.trim(), name: r.name.trim() || `חשבון ${r.acct.trim()}`, group: r.tbdesc.trim(), tb: r.tb.trim(), taxId: r.cid.trim(),
+        address: [[r.street.trim(), r.house.trim()].filter(Boolean).join(' '), r.city.trim()].filter(Boolean).join(', '),
         debit: signed(r.debit), credit: signed(r.credit), opening: signed(r.open) });
     } else if (code === 'B100') {
       const r = slice(l, B100);
@@ -120,14 +121,27 @@ function guessRole(a) {
 }
 
 // mode: 'full' = כל התנועות, 'opening' = רק יתרות פתיחה לתאריך cutoff
-function importInto(db, companyId, buffer, { mode = 'full', cutoff = null, from = null } = {}) {
+// parties: ביתרות פתיחה — כרטיסי לקוחות/ספקים נקלטים ככרטיס + חוב פתוח (אפשר לגבות ולשלוח תזכורת), במקום חשבון נפרד לכל לקוח
+function importInto(db, companyId, buffer, { mode = 'full', cutoff = null, from = null, parties = false } = {}) {
   const data = parse(buffer);
   if (!data.accounts.length && !data.entries.length && !data.docs.length) throw L.httpErr(400, 'הקובץ לא נראה כמו BKMVDATA. ודא שזה הקובץ מתיקיית OPENFRMT.');
-  const result = { accountsCreated: 0, accountsReused: 0, entries: 0, skipped: 0, mode, docs: 0, docsSkipped: 0, contacts: 0, items: data.items.length };
+  const result = { accountsCreated: 0, accountsReused: 0, entries: 0, skipped: 0, mode, docs: 0, docsSkipped: 0, contacts: 0, items: 0, openDocs: 0 };
+  const M = require('./migrate');
+  const partyOf = (a) => M.isCustomerGroup(a.group) ? 'customer' : M.isSupplierGroup(a.group) ? 'supplier' : null;
+  const asParty = new Map(); // קוד חשבון -> חשבון לקוח/ספק שנקלט ככרטיס בלבד
   const tx = db.transaction(() => {
     const map = new Map(); // קוד חיצוני -> id
     const assigned = new Set();
+    // כרטיסי לקוחות וספקים (לפי המיון במאזן הבוחן) ופריטים — לאנשי הקשר ולמחירון של החברה
     for (const a of data.accounts) {
+      const p = partyOf(a); if (!p) continue;
+      const u = M.upsertContact(db, companyId, { name: a.name, tax_id: (a.taxId || '').replace(/\D/g, '').replace(/^0+$/, '') || null, address: a.address || null, code: a.code }, p, 'import:bkmv');
+      if (u.created) result.contacts++;
+      if (mode === 'opening' && parties) asParty.set(a.code, { ...a, party: p });
+    }
+    for (const it of data.items) if (it.name && M.upsertItem(db, companyId, { name: it.name, sku: it.sku || null, unit: it.unit || null, category: it.cls || null, price: 0, cost: 0 }, 'import:bkmv')) result.items++;
+    for (const a of data.accounts) {
+      if (asParty.has(a.code)) continue;
       const existing = L.accountByCode(db, companyId, a.code);
       if (existing && existing.name === a.name) { map.set(a.code, existing.id); result.accountsReused++; continue; }
       const code = existing ? `H-${a.code}` : a.code;
@@ -155,9 +169,17 @@ function importInto(db, companyId, buffer, { mode = 'full', cutoff = null, from 
         if (!m.date || m.date > cutoff) continue;
         bal.set(m.acct, (bal.get(m.acct) || 0) + (m.dc === '1' ? m.amount : -m.amount));
       }
-      const lines = []; let plTotal = 0;
+      const lines = []; let plTotal = 0; const cust = [], supp = [];
       for (const [code, b] of bal) {
         if (!b) continue;
+        const pa = asParty.get(code);
+        if (pa) {
+          const amt = Math.abs(b) / 100;
+          if (pa.party === 'customer' && b > 0) { cust.push({ name: pa.name, amount: amt, ref: code }); continue; }
+          if (pa.party === 'supplier' && b < 0) { supp.push({ name: pa.name, amount: amt, ref: code }); continue; }
+          lines.push({ account_id: L.accountByRole(db, companyId, pa.party === 'customer' ? 'customers' : 'suppliers').id, debit: b > 0 ? b : 0, credit: b < 0 ? -b : 0, memo: pa.name });
+          continue;
+        }
         const id = ensure(code);
         const acc = db.prepare('SELECT type FROM accounts WHERE id = ?').get(id);
         if (['income', 'cogs', 'expense', 'finance', 'other'].includes(acc.type)) { plTotal += b; continue; } // רווח/הפסד נסגר לעודפים
@@ -165,7 +187,12 @@ function importInto(db, companyId, buffer, { mode = 'full', cutoff = null, from 
       }
       if (plTotal) lines.push({ account_id: L.accountByRole(db, companyId, 'retained').id, debit: plTotal > 0 ? plTotal : 0, credit: plTotal < 0 ? -plTotal : 0, memo: 'רווח/הפסד מצטבר עד מועד הפתיחה' });
       const d = new Date(cutoff + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + 1);
-      if (lines.length >= 2) { L.postEntry(db, companyId, { date: d.toISOString().slice(0, 10), ref: 'פתיחה', description: `יתרות פתיחה מיובאות (נכון ל־${cutoff})`, source: 'opening', lines }); result.entries = 1; }
+      // חובות לקוחות/ספקים כמסמכים פתוחים מול "יתרות פתיחה"; את שאר הפקודה מאזנים מול אותו חשבון
+      const partyNet = cust.reduce((s, c) => s + Math.round(c.amount * 100), 0) - supp.reduce((s, c) => s + Math.round(c.amount * 100), 0);
+      if (partyNet) lines.push({ account_id: L.accountByRole(db, companyId, 'opening').id, debit: partyNet > 0 ? partyNet : 0, credit: partyNet < 0 ? -partyNet : 0, memo: 'חובות לקוחות וספקים (מסמכים פתוחים)' });
+      const opDate = d.toISOString().slice(0, 10);
+      if (lines.length >= 2) { L.postEntry(db, companyId, { date: opDate, ref: 'פתיחה', description: `יתרות פתיחה מיובאות (נכון ל־${cutoff})`, source: 'opening', lines }); result.entries = 1; }
+      if (cust.length || supp.length) result.openDocs = require('./documents').openingBalances(db, companyId, { date: opDate, customers: cust, suppliers: supp }).docs;
     } else {
       for (const e of data.entries) {
         const date = e[0].date;

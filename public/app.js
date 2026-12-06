@@ -574,7 +574,10 @@ async function saleDocModal(kind, pre = {}) {
   const [{ next }, dl, banks, openInv, custs] = await Promise.all([api(C(`/documents/next-number/${kind}`)), contactsDatalist('customer'), api(C('/bank-accounts')), kind === 'sale_receipt' ? api(C('/documents?kind=sale_invoice&status=open')) : [], api(C('/contacts')).catch(() => [])]);
   const isReceipt = kind === 'sale_receipt', hasPayment = kind === 'sale_invoice_receipt' || isReceipt;
   const np = isNP(); const pf = await projectField();
-  modal(`${KIND_LABEL[kind]} מספר ${next}`, `<form id="df">${dl}
+  // פריטים מהמחירון: הצעה בשורת החשבונית, ומילוי המחיר בבחירה
+  const items = isReceipt ? [] : (state._items && state._items.cid === state.cid ? state._items.list : (state._items = { cid: state.cid, list: await api(C('/items')).catch(() => []) }).list);
+  const idl = items.length ? `<datalist id="itemsdl">${items.map(i => `<option value="${e(i.name)}">${i.sku ? e(i.sku) + ' · ' : ''}${(i.price / 100).toLocaleString('he-IL')} ₪</option>`).join('')}</datalist>` : '';
+  modal(`${KIND_LABEL[kind]} מספר ${next}`, `<form id="df">${dl}${idl}
     <div class="form c3">
       ${pre.invoice_id ? `<input type="hidden" name="invoice_id" value="${pre.invoice_id}">` : ''}
       <label class="f">${np ? 'שם המשלם (הורה / ספורטאי / גוף)' : 'לקוח'}<input name="contact_name" list="contacts" required autocomplete="off" value="${e(pre.contact_name || '')}"></label>
@@ -602,8 +605,9 @@ async function saleDocModal(kind, pre = {}) {
     wide: true, onOpen: (m, close) => {
       const addLine = () => {
         const tr = document.createElement('tr');
-        tr.innerHTML = `<td><input name="ld" required></td><td><input name="lq" type="number" step="0.01" value="1"></td><td><input name="lp" type="number" step="0.01" required></td><td class="num lt"></td><td><button type="button" class="small x">×</button></td>`;
+        tr.innerHTML = `<td><input name="ld" required${items.length ? ' list="itemsdl"' : ''}></td><td><input name="lq" type="number" step="0.01" value="1"></td><td><input name="lp" type="number" step="0.01" required></td><td class="num lt"></td><td><button type="button" class="small x">×</button></td>`;
         $('.x', tr).onclick = () => { tr.remove(); recalc(); };
+        if (items.length) $('[name=ld]', tr).addEventListener('change', (ev) => { const it = items.find(i => i.name === ev.target.value.trim()); if (it && it.price && !$('[name=lp]', tr).value) { $('[name=lp]', tr).value = it.price / 100; recalc(); } });
         $('#lines', m).appendChild(tr); $$('input', tr).forEach(i => i.oninput = recalc);
       };
       const recalc = () => {
@@ -1416,7 +1420,7 @@ const TYPE_LABELS = { asset: 'נכס', liability: 'התחייבות', equity: '�
 
 async function pageSettings(el) {
   const tab = qp('t') || 'company';
-  const tabs = [['company', 'פרטי החברה'], ['accounts', 'חשבונות'], ['rules', 'כללי שיוך'], ['import', 'ייבוא ממנהל החשבונות'], ['numbering', 'מספור מסמכים'], ['tax', 'פרמטרי מס'], ['users', 'משתמשים'], ['system', 'גיבוי ואבטחה']].filter(([k]) => state.user?.role === 'admin' || !['users', 'system'].includes(k));
+  const tabs = [['company', 'פרטי החברה'], ['accounts', 'חשבונות'], ['rules', 'כללי שיוך'], ['import', 'ייבוא מתוכנה קודמת'], ['items', 'פריטים ומחירון'], ['numbering', 'מספור מסמכים'], ['tax', 'פרמטרי מס'], ['users', 'משתמשים'], ['system', 'גיבוי ואבטחה']].filter(([k]) => state.user?.role === 'admin' || !['users', 'system'].includes(k));
   if (!tabs.some(([k]) => k === tab)) { location.hash = '#/settings?t=company'; return; }
   el.innerHTML = `<h1>הגדרות · ${e(company().name)}</h1><div class="tabs">${tabs.map(([k, l]) => `<a class="${tab === k ? 'active' : ''}" href="#/settings?t=${k}">${l}</a>`).join('')}</div><div id="st"></div>`;
   const st = $('#st');
@@ -1463,24 +1467,102 @@ async function pageSettings(el) {
     $('#rf').onsubmit = async (ev) => { ev.preventDefault(); await post(C('/rules'), formData(ev.target)); render(); };
     $$('[data-del]', st).forEach(b => b.onclick = async () => { await del(C(`/rules/${b.dataset.del}`)); render(); });
   } else if (tab === 'import') {
-    st.innerHTML = `<div class="card"><div class="row between"><div><h2>יתרות פתיחה ידניות</h2><p class="small muted">אין קובץ מבנה אחיד? מקלידים יתרת בנק, לקוחות שחייבים וספקים שמחכים לתשלום.</p></div><button class="primary" id="opman">יתרות פתיחה</button></div></div><div class="card"><h2>ייבוא כל הנתונים ממנהל החשבונות (קובץ מבנה אחיד)</h2>
-      <p>כל תוכנת הנהלת חשבונות או חשבוניות רשומה (חשבשבת, ריווחית, פריוריטי, חשבונית ירוקה…) מפיקה קובץ בשם <b>BKMVDATA.TXT</b>. נקלטים ממנו החשבונות ופקודות היומן, וגם כל המסמכים שהופקו: חשבוניות, קבלות, זיכויים, הלקוחות והצ'קים שהתקבלו. קובץ מריווחית מכניס את כל החשבוניות בלי הקלדה. בחשבשבת: "דוחות ← קבצים במבנה אחיד". מבקשים אותו מהמשרד של רואה החשבון — זו זכותך, אלה הספרים שלך.</p>
+    const meta = await api('/api/migrate/meta'); const src = qp('src') || localStorage.getItem('mg_src') || 'rivhit';
+    const isAdmin = state.user?.role === 'admin';
+    st.innerHTML = `<div class="card"><h2>מעבר מתוכנה קודמת</h2>
+      <p class="small muted">מכל תוכנה מעבירים את מה שצריך כדי להמשיך לעבוד מחר בבוקר: לקוחות וספקים, פריטים ומחירון, יתרות פתיחה, וחשבוניות פתוחות לגבייה ולתשלום. בוחרים מאיזו תוכנה עוברים:</p>
+      <div class="row" style="flex-wrap:wrap;gap:6px">${Object.entries(meta.sources).map(([k, s]) => `<a class="btn small ${k === src ? 'primary' : ''}" href="#/settings?t=import&src=${k}">${e(s.name)}</a>`).join('')}</div>
+      <h3 style="margin-top:14px">איך מוציאים את הנתונים מ${e(meta.sources[src].name)}</h3><ol class="small">${meta.sources[src].steps.map(s => `<li>${e(s)}</li>`).join('')}</ol>
+      <p class="small muted">סדר מומלץ: 1. מבנה אחיד (אם יש). 2. לקוחות, ספקים ופריטים מאקסל. 3. חובות פתוחים מפורטים. 4. מספור מסמכים — ממשיכים מהמספר הבא (<a href="#/settings?t=numbering">מספור מסמכים</a>).</p></div>
+      <div class="card"><h2>1. קובץ מבנה אחיד (BKMVDATA.TXT)</h2>
+      <p class="small">כל תוכנה רשומה (חשבשבת, ריווחית, פריוריטי, חשבונית ירוקה, iCount…) מפיקה אותו. נקלטים ממנו החשבונות ופקודות היומן, המסמכים שהופקו (חשבוניות, קבלות, זיכויים) והצ'קים, כרטיסי הלקוחות והספקים והפריטים. אם התוכנה אצל רואה החשבון — מבקשים ממנו. זו זכותך, אלה הספרים שלך.</p>
       <form id="kf" class="form"><label class="f full">קובץ BKMVDATA.TXT<input type="file" name="file" required></label>
       <label class="f">מה לייבא<select name="mode"><option value="opening">רק יתרות פתיחה לתאריך (מומלץ — מתחילים נקי)</option><option value="full">את כל התנועות ההיסטוריות</option></select></label>
-      <label class="f">יתרות נכון לתאריך<input type="date" name="cutoff" value="${Number(today().slice(0, 4)) - 1}-12-31"></label></form>
+      <label class="f">יתרות נכון לתאריך<input type="date" name="cutoff" value="${Number(today().slice(0, 4)) - 1}-12-31"></label>
+      <label class="f full"><span><input type="checkbox" name="parties" checked> ביתרות פתיחה: חובות של לקוחות וספקים נכנסים כחשבוניות פתוחות (אפשר לגבות, להפיק קבלה ולשלוח תזכורת)</span></label></form>
       <div id="kprev"></div><div class="actions"><button id="kp">בדוק את הקובץ</button><button class="primary" id="kgo" disabled>ייבא</button></div>
-      <div class="alert info small" style="margin-top:14px">אחרי הייבוא: עבור ללשונית "חשבונות" וודא שלחשבונות המע"מ, הלקוחות, הספקים והבנק יש "תפקיד" נכון, ושה"סוג" של חשבונות ההכנסות וההוצאות נכון — כך הדוחות יהיו מדויקים.</div></div>`;
+      <div class="alert info small" style="margin-top:14px">אחרי הייבוא: עבור ללשונית "חשבונות" וודא שלחשבונות המע"מ, הלקוחות, הספקים והבנק יש "תפקיד" נכון, ושה"סוג" של חשבונות ההכנסות וההוצאות נכון — כך הדוחות יהיו מדויקים.</div></div>
+      <div class="card"><h2>2. קובצי אקסל / CSV מהתוכנה הקודמת</h2>
+      <p class="small">רשימת לקוחות, רשימת ספקים, פריטים, מאזן בוחן או רשימת חשבוניות פתוחות. התוכנה מזהה לבד מה יש בקובץ ואילו עמודות, ואפשר לתקן לפני הייבוא. ייבוא חוזר של אותו קובץ לא יוצר כפילויות.</p>
+      <form id="mf" class="form"><label class="f full">קובץ אקסל או CSV<input type="file" name="file" accept=".xlsx,.xls,.xlsm,.csv" required></label></form>
+      <div id="mwiz"></div></div>
+      <div class="card"><div class="row between"><div><h2>3. יתרות פתיחה ידניות</h2><p class="small muted">אין קובץ? מקלידים יתרת בנק, לקוחות שחייבים וספקים שמחכים לתשלום.</p></div><button class="primary" id="opman">יתרות פתיחה</button></div></div>`;
+    localStorage.setItem('mg_src', src);
     $('#kp').onclick = async () => {
       const f = $('#kf'); if (!f.reportValidity()) return; const fd = new FormData(); fd.append('file', f.file.files[0]);
       try { const r = await api('/api/import/bkmv-preview', { method: 'POST', body: fd });
-        $('#kprev').innerHTML = `<div class="alert ok">ח.פ בקובץ: <b>${e(r.vatId || '?')}</b> · ${r.accounts} חשבונות · ${r.entries} פקודות (${r.moves} שורות) · מ־${fmtDate(r.from)} עד ${fmtDate(r.to)}${company().vat_id && r.vatId && !r.vatId.includes(company().vat_id) ? `<br><b class="neg">שים לב: הח.פ בקובץ שונה מהח.פ של החברה שבחרת!</b>` : ''}</div>`;
+        $('#kprev').innerHTML = `<div class="alert ok">ח.פ בקובץ: <b>${e(r.vatId || '?')}</b> · ${r.accounts} חשבונות (${r.customers} לקוחות, ${r.suppliers} ספקים) · ${r.entries} פקודות (${r.moves} שורות) · ${r.docs} מסמכים · ${r.items} פריטים${r.from ? ` · מ־${fmtDate(r.from)} עד ${fmtDate(r.to)}` : ''}${company().vat_id && r.vatId && !r.vatId.includes(company().vat_id) ? `<br><b class="neg">שים לב: הח.פ בקובץ שונה מהח.פ של החברה שבחרת!</b>` : ''}</div>`;
         $('#kgo').disabled = false; } catch (ex) { fail(ex); }
     };
     $('#kgo').onclick = async () => {
-      const f = $('#kf'); const fd = new FormData(); fd.append('file', f.file.files[0]); fd.append('mode', f.mode.value); fd.append('cutoff', f.cutoff.value);
+      const f = $('#kf'); const fd = new FormData(); fd.append('file', f.file.files[0]); fd.append('mode', f.mode.value); fd.append('cutoff', f.cutoff.value); fd.append('parties', f.parties.checked ? '1' : '0');
       $('#kgo').disabled = true; $('#kgo').textContent = 'מייבא…';
-      try { const r = await api(C('/import/bkmv'), { method: 'POST', body: fd }); await loadAccounts(); toast(`יובאו ${r.accountsCreated} חשבונות, ${r.entries} פקודות${r.docs ? `, ${r.docs} מסמכים (חשבוניות/קבלות/זיכויים) ו־${r.contacts} לקוחות` : ""}`); location.hash = r.docs && !r.entries ? "#/sales" : "#/settings?t=accounts"; } catch (ex) { fail(ex); $('#kgo').disabled = false; $('#kgo').textContent = 'ייבא'; }
+      try { const r = await api(C('/import/bkmv'), { method: 'POST', body: fd }); await loadAccounts();
+        toast(`יובאו ${r.accountsCreated} חשבונות, ${r.entries} פקודות${r.docs ? `, ${r.docs} מסמכים` : ''}${r.contacts ? `, ${r.contacts} לקוחות וספקים` : ''}${r.items ? `, ${r.items} פריטים` : ''}${r.openDocs ? `, ${r.openDocs} חובות פתוחים` : ''}`);
+        location.hash = r.docs && !r.entries ? '#/sales' : '#/settings?t=accounts'; } catch (ex) { fail(ex); $('#kgo').disabled = false; $('#kgo').textContent = 'ייבא'; }
     };
+    // אשף אקסל: קריאה ← סוג + עמודות ← תצוגה מקדימה ← ייבוא
+    let file = null, sheets = [], cur = 0;
+    const W = $('#mwiz');
+    const needsDate = (t) => ['opening', 'open_docs', 'customers', 'suppliers'].includes(t);
+    const opts = () => { const s = sheets[cur]; const map = {}; $$('[data-fld]', W).forEach(x => { if (x.value !== '') map[x.dataset.fld] = Number(x.value); });
+      return { sheet: cur, type: $('#mtype', W).value, map, date: $('#mdate', W)?.value || null, side: $('#mside', W)?.value || 'customer', source: src, _s: s }; };
+    const send = async (path, o) => { const fd = new FormData(); fd.append('file', file); const { _s, ...rest } = o; fd.append('opts', JSON.stringify(rest)); return api(C(path), { method: 'POST', body: fd }); };
+    const draw = () => {
+      const s = sheets[cur]; const F = meta.fields[s.type === 'customers' || s.type === 'suppliers' ? 'contacts' : s.type];
+      const defDate = (() => { const d = new Date((company().start_date || today()) + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - 1); return d.toISOString().slice(0, 10); })();
+      W.innerHTML = `${sheets.length > 1 ? `<label class="f">גיליון<select id="msheet">${sheets.map((x, i) => `<option value="${i}" ${i === cur ? 'selected' : ''}>${e(x.name)} (${x.count} שורות)</option>`).join('')}</select></label>` : ''}
+        <div class="form"><label class="f">מה יש בקובץ<select id="mtype">${Object.entries(meta.types).map(([k, l]) => `<option value="${k}" ${k === s.type ? 'selected' : ''}>${e(l)}</option>`).join('')}</select></label>
+        ${needsDate(s.type) ? `<label class="f">${s.type === 'opening' ? 'המאזן נכון לתאריך' : 'תאריך המעבר (חובות נכון ל־)'}<input type="date" id="mdate" value="${defDate}"></label>` : ''}
+        ${s.type === 'open_docs' ? `<label class="f">החובות הם של<select id="mside"><option value="customer">לקוחות (חייבים לנו)</option><option value="supplier">ספקים (אנחנו חייבים)</option></select></label>` : ''}</div>
+        ${s.type === 'customers' || s.type === 'suppliers' ? '<p class="small muted">אם יש עמודת יתרה — כל יתרה חיובית נכנסת כחוב פתוח לתאריך המעבר. בלי עמודת יתרה נקלטים רק הכרטיסים.</p>' : ''}
+        ${s.type === 'opening' ? '<p class="small muted">כרטיסי לקוחות וספקים (לפי עמודת המיון) נכנסים ככרטיס + חוב פתוח. הכנסות והוצאות נסגרות לעודפים. חשבון שלא קיים נפתח לבד.</p>' : ''}
+        <h3>התאמת עמודות</h3><div style="overflow:auto"><table class="small"><tr><th>שדה</th><th>עמודה בקובץ</th><th>דוגמה</th></tr>${Object.entries(F).map(([k, d]) => `<tr><td>${e(d.label)}${d.req ? ' *' : ''}</td><td><select data-fld="${k}"><option value="">— אין —</option>${s.headers.map((h, i) => `<option value="${i}" ${s.map[k] === i ? 'selected' : ''}>${e(h || `עמודה ${i + 1}`)}</option>`).join('')}</select></td><td class="muted">${s.map[k] != null ? e(String(s.rows[0]?.[s.map[k]] ?? '')) : ''}</td></tr>`).join('')}</table></div>
+        <div id="mprev"></div><div class="actions"><button id="mchk">בדוק</button><button class="primary" id="mgo" disabled>ייבא ${s.count} שורות</button></div>
+        ${isAdmin ? '' : '<p class="small muted">הייבוא עצמו — רק למנהל.</p>'}`;
+      if ($('#msheet', W)) $('#msheet', W).onchange = (ev) => { cur = Number(ev.target.value); draw(); };
+      $('#mtype', W).onchange = async (ev) => { s.type = ev.target.value; s.map = (await post(C('/migrate/map'), { type: s.type, headers: s.headers })).map; draw(); };
+      $$('[data-fld]', W).forEach(x => x.onchange = () => { s.map[x.dataset.fld] = x.value === '' ? undefined : Number(x.value); $('#mgo', W).disabled = true; });
+      $('#mchk', W).onclick = async () => {
+        try { const p = await send('/migrate/preview', opts());
+          const cols = Object.entries(F).filter(([k]) => p.sample.some(r => r[k] != null && r[k] !== '' && r[k] !== 0)).map(([k, d]) => [k, d.label]);
+          const fmt = (k, v) => ['balance', 'amount', 'price', 'cost'].includes(k) ? Number(v).toLocaleString('he-IL', { minimumFractionDigits: 2 }) : ['date', 'due_date'].includes(k) && v ? fmtDate(v) : v;
+          $('#mprev', W).innerHTML = `<div class="alert ${p.issues.length ? 'warn' : 'ok'}"><b>${p.total}</b> שורות לייבוא${p.existing ? ` · ${p.existing} כבר קיימים (יעודכנו בלי כפילות)` : ''}
+            ${p.withBalance ? ` · ${p.withBalance} עם יתרה פתוחה (${money(Math.round(p.balanceSum * 100))})` : ''}${p.customers != null ? ` · ${p.customers} חובות לקוחות, ${p.suppliers} חובות לספקים, סה"כ ${money(Math.round(p.sum * 100))}` : ''}
+            ${p.debit != null ? ` · חובה ${money(Math.round(p.debit * 100))} · זכות ${money(Math.round(p.credit * 100))} · ${p.parties} כרטיסי לקוחות/ספקים` : ''}
+            ${p.issues.length ? `<ul>${p.issues.map(i => `<li>${e(i)}</li>`).join('')}</ul>` : ''}</div>
+            <div style="overflow:auto"><table class="small"><tr>${cols.map(([, l]) => `<th>${e(l)}</th>`).join('')}</tr>${p.sample.map(r => `<tr>${cols.map(([k]) => `<td>${e(String(fmt(k, r[k]) ?? ''))}</td>`).join('')}</tr>`).join('')}</table></div>
+            ${p.total > p.sample.length ? `<p class="small muted">מוצגות ${p.sample.length} שורות ראשונות.</p>` : ''}`;
+          $('#mgo', W).disabled = !isAdmin || !p.total; } catch (ex) { fail(ex); }
+      };
+      $('#mgo', W).onclick = async () => {
+        const b = $('#mgo', W); b.disabled = true; b.textContent = 'מייבא…';
+        try { const r = await send('/migrate/run', opts());
+          toast(`יובא: ${r.created} חדשים${r.updated ? `, ${r.updated} עודכנו` : ''}${r.docs ? `, ${r.docs} חובות פתוחים` : ''}${r.accounts ? `, ${r.accounts} חשבונות חדשים` : ''}${r.skipped ? `, ${r.skipped} דולגו` : ''}`);
+          await loadAccounts(); $('#mprev', W).innerHTML = `<div class="alert ok">✔ הייבוא הסתיים. ${s.type === 'items' ? '<a href="#/settings?t=items">לרשימת הפריטים</a>' : s.type === 'open_docs' || r.docs ? '<a href="#/sales">לחשבוניות הפתוחות</a>' : ''}</div>`; b.textContent = 'יובא';
+        } catch (ex) { fail(ex); b.disabled = false; b.textContent = 'ייבא'; }
+      };
+    };
+    $('#mf').file.onchange = async (ev) => {
+      file = ev.target.files[0]; if (!file) return; W.innerHTML = '<p class="muted">קורא את הקובץ…</p>';
+      try { const fd = new FormData(); fd.append('file', file); sheets = (await api(C('/migrate/read'), { method: 'POST', body: fd })).sheets; cur = 0; draw(); } catch (ex) { W.innerHTML = ''; fail(ex); }
+    };
+  } else if (tab === 'items') {
+    const q = qp('q') || ''; const items = await api(C(`/items${q ? `?q=${encodeURIComponent(q)}` : ''}`));
+    st.innerHTML = `<div class="card"><div class="row between"><div><h2>פריטים ומחירון</h2><p class="small muted">המחירים לפני מע"מ. פריט שנבחר בשורת חשבונית ממלא לבד את המחיר. ייבוא מאקסל או ממבנה אחיד: לשונית "ייבוא מתוכנה קודמת".</p></div><button class="primary" id="inew">+ פריט</button></div>
+      <form class="row" id="iq"><input name="q" value="${e(q)}" placeholder="חיפוש לפי שם, מק&quot;ט או ברקוד"><button>חפש</button></form>
+      ${items.length ? `<div style="overflow:auto"><table style="margin-top:10px"><tr><th>מק"ט</th><th>שם</th><th>יחידה</th><th>מחיר מכירה</th><th>עלות</th><th>קטגוריה</th><th></th></tr>${items.map(i => `<tr><td>${e(i.sku || '')}</td><td>${e(i.name)}${i.vat_exempt ? ' <span class="pill">פטור</span>' : ''}</td><td>${e(i.unit || '')}</td><td>${money(i.price)}</td><td>${i.cost ? money(i.cost) : ''}</td><td>${e(i.category || '')}</td><td><button class="small" data-ed="${i.id}">ערוך</button> <button class="small danger" data-del="${i.id}">הסר</button></td></tr>`).join('')}</table></div>` : '<p class="empty">אין עדיין פריטים.</p>'}</div>`;
+    $('#iq').onsubmit = (ev) => { ev.preventDefault(); location.hash = `#/settings?t=items&q=${encodeURIComponent(ev.target.q.value)}`; };
+    const form = (i = {}) => modal(i.id ? 'עריכת פריט' : 'פריט חדש', `<form id="itf" class="form"><label class="f">שם<input name="name" required value="${e(i.name || '')}"></label><label class="f">מק"ט<input name="sku" value="${e(i.sku || '')}"></label>
+      <label class="f">מחיר מכירה (לפני מע"מ)<input name="price" type="number" step="0.01" value="${i.price != null ? i.price / 100 : ''}"></label><label class="f">עלות<input name="cost" type="number" step="0.01" value="${i.cost ? i.cost / 100 : ''}"></label>
+      <label class="f">יחידה<input name="unit" value="${e(i.unit || '')}"></label><label class="f">קטגוריה<input name="category" value="${e(i.category || '')}"></label>
+      <label class="f full"><span><input type="checkbox" name="vat_exempt" ${i.vat_exempt ? 'checked' : ''}> פטור ממע"מ</span></label></form>
+      <div class="actions"><button class="primary" id="s">שמור</button><button data-close>ביטול</button></div>`, { onOpen: (m, close) => $('#s', m).onclick = async () => {
+        const f = $('#itf', m); if (!f.reportValidity()) return; const d = { name: f.name.value, sku: f.sku.value, price: f.price.value, cost: f.cost.value, unit: f.unit.value, category: f.category.value, vat_exempt: f.vat_exempt.checked };
+        try { if (i.id) await put(C(`/items/${i.id}`), d); else await post(C('/items'), d); state._items = null; close(); render(); } catch (ex) { fail(ex); } } });
+    $('#inew').onclick = () => form();
+    $$('[data-ed]', st).forEach(b => b.onclick = () => form(items.find(i => i.id === Number(b.dataset.ed))));
+    $$('[data-del]', st).forEach(b => b.onclick = async () => { await del(C(`/items/${b.dataset.del}`)); state._items = null; render(); });
   } else if (tab === 'numbering') {
     const kinds = ['sale_invoice', 'sale_invoice_receipt', 'sale_receipt', 'sale_credit'];
     const nums = await Promise.all(kinds.map(k => api(C(`/documents/next-number/${k}`))));
@@ -1581,7 +1663,7 @@ async function pageSettings(el) {
   }
 }
 
-const AUDIT_LABEL = { 'advance.close': 'סגירת מקדמה', 'advisor.send': 'שליחת מכתב לרשות', 'bank.import': 'ייבוא תנועות בנק', 'bkmv.import': 'ייבוא מבנה אחיד', 'company.create': 'פתיחת חברה', 'company.update': 'עדכון פרטי חברה', 'document.create': 'הפקת מסמך', 'document.delete': 'מחיקת מסמך', 'document.cancel': 'ביטול קבלה', 'opening.manual': 'יתרות פתיחה', 'document.import': 'ייבוא מסמך', 'employee.agreement': 'הסכם עובד', 'entry.delete': 'מחיקת פקודת יומן', 'filing.reopen': 'פתיחה מחדש של דיווח', 'filing.status': 'עדכון מצב דיווח', 'payroll.post': 'רישום שכר', 'payroll.unpost': 'ביטול רישום שכר', 'proposal.approved': 'לקוח אישר הצעה', 'related.opening': 'יתרת פתיחה לצד קשור', 'reminder.auto': 'תזכורת תשלום נשלחה', 'user.create': 'משתמש חדש', 'mail.oauth': 'חיבור תיבת מייל בלחיצה', 'backup.drive': 'חיבור גיבוי לגוגל דרייב', 'ita.connect': 'חיבור לרשות המסים', 'ita.disconnect': 'ניתוק מרשות המסים', 'ita.request': 'בקשת מספר הקצאה', 'backup.run': 'גיבוי ידני לדרייב', 'backup.off': 'ניתוק גיבוי לדרייב', 'user.forgot': 'בקשת איפוס סיסמה', 'user.recover': 'שחזור כניסת מנהל', 'user.reset': 'איפוס סיסמה', 'user.update': 'עדכון משתמש', 'vat.close': 'סגירת תקופת מע"מ' };
+const AUDIT_LABEL = { 'advance.close': 'סגירת מקדמה', 'advisor.send': 'שליחת מכתב לרשות', 'bank.import': 'ייבוא תנועות בנק', 'bkmv.import': 'ייבוא מבנה אחיד', 'migrate.import': 'ייבוא מתוכנה קודמת', 'company.create': 'פתיחת חברה', 'company.update': 'עדכון פרטי חברה', 'document.create': 'הפקת מסמך', 'document.delete': 'מחיקת מסמך', 'document.cancel': 'ביטול קבלה', 'opening.manual': 'יתרות פתיחה', 'document.import': 'ייבוא מסמך', 'employee.agreement': 'הסכם עובד', 'entry.delete': 'מחיקת פקודת יומן', 'filing.reopen': 'פתיחה מחדש של דיווח', 'filing.status': 'עדכון מצב דיווח', 'payroll.post': 'רישום שכר', 'payroll.unpost': 'ביטול רישום שכר', 'proposal.approved': 'לקוח אישר הצעה', 'related.opening': 'יתרת פתיחה לצד קשור', 'reminder.auto': 'תזכורת תשלום נשלחה', 'user.create': 'משתמש חדש', 'mail.oauth': 'חיבור תיבת מייל בלחיצה', 'backup.drive': 'חיבור גיבוי לגוגל דרייב', 'ita.connect': 'חיבור לרשות המסים', 'ita.disconnect': 'ניתוק מרשות המסים', 'ita.request': 'בקשת מספר הקצאה', 'backup.run': 'גיבוי ידני לדרייב', 'backup.off': 'ניתוק גיבוי לדרייב', 'user.forgot': 'בקשת איפוס סיסמה', 'user.recover': 'שחזור כניסת מנהל', 'user.reset': 'איפוס סיסמה', 'user.update': 'עדכון משתמש', 'vat.close': 'סגירת תקופת מע"מ' };
 const AUDIT_FIELD = { kind: (v) => KIND_LABEL[v] || v, number: (v) => v ? 'מס׳ ' + v : '', total: (v) => typeof v === 'number' ? (v / 100).toLocaleString('he-IL', { minimumFractionDigits: 2 }) + ' ₪' : '', name: (v) => v, username: (v) => 'משתמש ' + v, period: (v) => 'תקופה ' + v, gross: (v) => 'ברוטו ' + (v / 100).toLocaleString('he-IL') + ' ₪', count: (v) => v + ' שורות', status: (v) => v };
 function auditText(details) { if (!details) return ''; let o; try { o = typeof details === 'string' ? JSON.parse(details) : details; } catch { return String(details); } if (!o || typeof o !== 'object') return String(o);
   return Object.entries(o).filter(([k, v]) => v != null && k !== 'id' && AUDIT_FIELD[k]).map(([k, v]) => AUDIT_FIELD[k](v)).filter(Boolean).join(' · '); }
@@ -2743,7 +2825,7 @@ async function onboardingCard() {
   const steps = [
     [s.companies > 0, np ? 'העמותות נפתחו' : 'הגופים נפתחו', '', ''],
     [s.details, 'להשלים פרטי עסק: מספר עוסק/ח.פ/עמותה וכתובת', 'מודפסים על כל חשבונית וקבלה — בלעדיהם המסמך לא תקף', '#/settings'],
-    [s.opening, 'להזין יתרות פתיחה (בנק, לקוחות וספקים פתוחים)', 'מי שעבר מתוכנה אחרת עם קובץ מבנה אחיד — אפשר לייבא במקום', 'opening'],
+    [s.opening, 'להזין יתרות פתיחה (בנק, לקוחות וספקים פתוחים)', 'עוברים מתוכנה אחרת (ריווחית, חשבשבת…)? מייבאים מבנה אחיד או אקסל במקום להקליד', 'opening'],
     [s.mail > 0, 'לחבר את תיבת המייל', 'החשבוניות שמגיעות במייל נקלטות לבד, ומשם שולחים קבלות ותזכורות', '#/connections'],
     [s.bank > 0, 'להוסיף חשבון בנק ולהעלות תנועות', 'כדי לראות יתרות ולשייך תשלומים לקבלות ולחשבוניות', '#/bank'],
     [s.whatsapp, 'לחבר ווטסאפ (לא חובה)', 'צילומי חשבוניות שנשלחים בווטסאפ נקלטים לבד', '#/connections'],

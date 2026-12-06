@@ -20,6 +20,7 @@ const MAIL = require('./src/mail');
 const FOLD = require('./src/folders');
 const CF = require('./src/cashflow');
 const SH = require('./src/sheets');
+const MG = require('./src/migrate');
 const RP = require('./src/reports');
 const WA = require('./src/whatsapp');
 const BS = require('./src/banksync');
@@ -1196,14 +1197,38 @@ app.post('/api/inbox/read-all', h((req) => {
   // ---------- ייבוא מבנה אחיד ----------
   app.post('/api/c/:cid/import/bkmv', upload.single('file'), h((req) => {
     if (!req.file) throw L.httpErr(400, 'לא נבחר קובץ');
-    return K.importInto(db, cid(req), req.file.buffer, { mode: req.body.mode || 'full', cutoff: req.body.cutoff || null, from: req.body.from || null });
+    return K.importInto(db, cid(req), req.file.buffer, { mode: req.body.mode || 'full', cutoff: req.body.cutoff || null, from: req.body.from || null, parties: req.body.parties === '1' });
   }));
   app.post('/api/import/bkmv-preview', upload.single('file'), h((req) => {
     if (!req.file) throw L.httpErr(400, 'לא נבחר קובץ');
     const p = K.parse(req.file.buffer);
-    const dates = p.entries.map(e => e[0].date).filter(Boolean).sort();
-    return { vatId: p.header && p.header.vatId, accounts: p.accounts.length, entries: p.entries.length, moves: p.moveCount, from: dates[0], to: dates[dates.length - 1] };
+    const dates = p.entries.map(e => e[0].date).concat(p.docs.map(d => d.date)).filter(Boolean).sort();
+    return { vatId: p.header && p.header.vatId, accounts: p.accounts.length, entries: p.entries.length, moves: p.moveCount, from: dates[0], to: dates[dates.length - 1],
+      docs: p.docs.length, items: p.items.length, customers: p.accounts.filter(a => MG.isCustomerGroup(a.group)).length, suppliers: p.accounts.filter(a => MG.isSupplierGroup(a.group)).length };
   }));
+
+  // ---------- מעבר מתוכנה קודמת (אקסל/CSV): לקוחות, ספקים, פריטים, יתרות פתיחה, מסמכים פתוחים ----------
+  app.get('/api/migrate/meta', h(() => ({ sources: MG.SOURCES, types: MG.TYPES, fields: MG.FIELDS })));
+  const fileName = (f) => Buffer.from(f.originalname || '', 'latin1').toString('utf8');
+  const mgOpts = (req) => {
+    let o = {}; try { o = JSON.parse(req.body.opts || '{}'); } catch { throw L.httpErr(400, 'בקשה לא תקינה'); }
+    if (!req.file) throw L.httpErr(400, 'לא נבחר קובץ');
+    const sheets = MG.read(req.file.buffer, fileName(req.file)); const sh = sheets[Number(o.sheet) || 0] || sheets[0];
+    return { type: o.type, map: o.map || {}, date: o.date || null, side: o.side === 'supplier' ? 'supplier' : 'customer', source: MG.SOURCES[o.source] ? o.source : 'other', rows: sh.rows, file: fileName(req.file) };
+  };
+  app.post('/api/c/:cid/migrate/read', upload.single('file'), h((req) => {
+    cid(req); if (!req.file) throw L.httpErr(400, 'לא נבחר קובץ');
+    const name = fileName(req.file);
+    return { sheets: MG.read(req.file.buffer, name).map(s => { const type = MG.guessType(s.headers, name); return { name: s.name, headers: s.headers, count: s.rows.length, rows: s.rows.slice(0, 8), type, map: MG.autoMap(type, s.headers) }; }) };
+  }));
+  app.post('/api/c/:cid/migrate/map', h((req) => { cid(req); return { map: MG.autoMap(req.body.type, req.body.headers || []) }; }));
+  app.post('/api/c/:cid/migrate/preview', upload.single('file'), h((req) => { const c = cid(req); return MG.preview(db, c, mgOpts(req)); }));
+  app.post('/api/c/:cid/migrate/run', upload.single('file'), h((req) => { const c = cid(req); adminOnly(req); return MG.run(db, c, mgOpts(req)); }));
+  // פריטים / מחירון של החברה
+  app.get('/api/c/:cid/items', h((req) => MG.listItems(db, cid(req), req.query.q)));
+  app.post('/api/c/:cid/items', h((req) => MG.saveItem(db, cid(req), req.body)));
+  app.put('/api/c/:cid/items/:id', h((req) => MG.saveItem(db, cid(req), { ...req.body, id: Number(req.params.id) })));
+  app.delete('/api/c/:cid/items/:id', h((req) => { MG.deleteItem(db, cid(req), Number(req.params.id)); return { ok: true }; }));
 
   // ---------- מועדים ותזכורות ----------
   app.get('/api/deadlines', h((req) => {

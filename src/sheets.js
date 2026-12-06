@@ -151,4 +151,4 @@ ${s.rows.slice(0, 20).map(r => r.join(' | ')).join('\n')}
   return out;
 }
 
-module.exports = { KINDS, addWorkbook, list, get, update, asXlsx, importContacts, markImported, describe, classify };
+module.exports = { KINDS, addWorkbook, list, get, update, asXlsx, importContacts, markImported, describe, classify, readWorkbook, headerRow, norm, toCell };
