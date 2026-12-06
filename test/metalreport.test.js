@@ -18,7 +18,7 @@ const add = (n) => new Date(Date.parse(today + 'T00:00:00Z') + n * 864e5).toISOS
 test('דוח יומי: תזרים משולב, צ\'קים, אזהרות ותזכורת בנק', async () => {
   const db = DB.open(':memory:'); MOD.ensure(db); LEADS.ensure(db); S.ensure(db); METAL.ensure(db); MR.ensure(db);
   const c1 = L.createCompany(db, { name: 'מתכות' });
-  const mails = []; const smtp = async (to, subject, text) => { mails.push({ to, subject, text }); return { sent: true }; };
+  const mails = []; const smtp = async (to, subject, text, att, html) => { mails.push({ to, subject, text, html }); return { sent: true }; };
   const now = Date.now();
   const reply = { company: 'דמרי מתכות', to: 'owner@example.com', kobi: 'manager@example.com', url: 'https://metal.example',
     activity: [{ at: now - 3600e3, who: 'קובי', text: 'הצעה 2026-004 לבוני הצפון: נשלחה ללקוח' }],
@@ -48,13 +48,16 @@ test('דוח יומי: תזרים משולב, צ\'קים, אזהרות ותזכ�
   assert.deepStrictEqual(rc.body.invoiced, ['q9']); assert.strictEqual(rc.body.cid, c1);
   const own = mails.find(m => m.to === 'owner@example.com');
   assert.ok(own, 'נשלח לבעלים');
-  assert.match(own.text, /ממה לחשוש/);
-  assert.match(own.text, /בלי חוזה ובלי תנאי תשלום: פרטי/);
-  assert.match(own.text, /לא עודכנו מהבנק: הפועלים/);
-  assert.match(own.text, /יתרה בבנק היום: 20,000 ₪/);
-  assert.match(own.text, /נכנסים \(כולל במשמרת\): 1/);
-  assert.match(own.text, /זמן תגובה 4 שעות/);
-  assert.match(own.text, /קובי · הצעה 2026-004/);
+  assert.match(own.html, /dir="rtl"/);
+  assert.match(own.html, /ממה לחשוש/);
+  assert.match(own.html, /בלי חוזה ובלי תנאי תשלום: פרטי/);
+  assert.match(own.html, /לא עודכנו מהבנק: הפועלים/);
+  assert.match(own.html, /20,000 ₪/);
+  assert.match(own.html, /נכנס · בוני הצפון/);
+  assert.match(own.html, /ענינו תוך 4 שעות/);
+  assert.match(own.html, /קובי/);
+  assert.match(own.text, /בבנק היום: 20,000 ₪/);
+  assert.match(own.subject, /דוח בוקר/);
   // תזכורת בנק למנהל המפעל, כי הבנק לא נמשך היום
   const rem = mails.find(m => m.to === 'manager@example.com');
   assert.ok(rem); assert.match(rem.subject, /למשוך את הבנק/);
@@ -67,4 +70,10 @@ test('דוח יומי: תזרים משולב, צ\'קים, אזהרות ותזכ�
   // יתרה שיורדת למינוס בתזרים ← אזהרה אדומה
   const r2 = MR.compose(db, c1, { ...reply, cash: { weeks: Array.from({ length: 8 }, (_, i) => ({ in: 0, out: i === 1 ? -40000 : 0 })), totals: { in: 0, overdue: 0 } }, warnings: [] }, { today, base: '', metalUrl: '' });
   assert.ok(r2.warnings.some(w => w.level === 'high' && /למינוס/.test(w.text)));
+  // בנק שלא נמשך אף פעם: לא מראים מינוס מדומה, אומרים שהיתרה לא ידועה
+  db.prepare('DELETE FROM bank_pulls').run(); db.prepare('DELETE FROM bank_txns').run();
+  const r3 = MR.compose(db, c1, { ...reply, warnings: [] }, { today, base: '', metalUrl: '' });
+  assert.ok(r3.warnings.some(w => /עוד לא נמשך אף פעם/.test(w.text)));
+  assert.ok(!r3.warnings.some(w => /למינוס/.test(w.text)));
+  assert.match(r3.html, /לא ידוע/);
 });

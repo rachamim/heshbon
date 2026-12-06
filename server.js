@@ -684,11 +684,11 @@ app.post('/api/inbox/read-all', h((req) => {
   app.get('/api/savings', h(() => ({ costs: SV.companyCosts(db), bank: SV.bankFeesAndSubs(db), lateRate: Number(getSetting('late_interest_rate') || 6) })));
   app.get('/api/c/:cid/savings', h((req) => ({ noInvoice: SV.paymentsWithoutInvoice(db, cid(req)), receivables: SV.receivables(db, cid(req)) })));
   app.put('/api/savings/late-rate', h((req) => { setSetting('late_interest_rate', String(Number(req.body.rate) || 6)); return { ok: true }; }));
-  const smtpSend = async (to, subject, text, attachments) => {
+  const smtpSend = async (to, subject, text, attachments, html) => {
     const conn = db.prepare(`SELECT * FROM connections WHERE type = 'imap' ORDER BY active DESC, id LIMIT 1`).get();
     if (!conn) return { sent: false, mailto: `mailto:${encodeURIComponent(to || '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}` };
     const cfg = MAIL.cfgOf(conn);
-    await (await MAIL.smtpTransport(cfg)).sendMail({ from: cfg.user, to, subject, text, attachments });
+    await (await MAIL.smtpTransport(cfg)).sendMail({ from: cfg.user, to, subject, text, attachments, ...(html ? { html } : {}) });
     return { sent: true, from: cfg.user };
   };
   // ---------- מכירות וגבייה: קישור ללקוח, שליחה, תזכורות, חוזרת, הצעות מחיר, ספקים, רו"ח ----------
