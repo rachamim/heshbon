@@ -19,7 +19,11 @@ const SRC = { email: 'מייל', whatsapp: 'ווטסאפ' };
 function ensure(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS metal_report (company_id INTEGER PRIMARY KEY, day TEXT, bank_day TEXT, last_error TEXT)`);
   db.exec('CREATE TABLE IF NOT EXISTS bank_pulls (bank_account_id INTEGER PRIMARY KEY, at TEXT)');
+  // מסגרת אשראי בעו"ש (אגורות): לחשבון במינוס, ה"סכנה" היא חריגה מהמסגרת ולא מינוס עצמו
+  const cols = db.prepare('PRAGMA table_info(bank_accounts)').all().map(c => c.name);
+  if (cols.length && !cols.includes('credit_limit')) db.exec('ALTER TABLE bank_accounts ADD COLUMN credit_limit INTEGER DEFAULT 0');
 }
+const creditLimit = (db, cid) => { try { return sh(db.prepare(`SELECT COALESCE(SUM(credit_limit), 0) s FROM bank_accounts WHERE company_id = ? AND kind = 'bank'`).get(cid).s); } catch { return 0; } };
 
 // מתי עודכן כל חשבון בנק / כרטיס אשראי: משיכה אחרונה מהבנק או קובץ שנקלט, ואם אין — תאריך התנועה האחרונה
 function freshness(db, cid, today) {
@@ -32,78 +36,123 @@ function freshness(db, cid, today) {
   });
 }
 
-// בונה את הדוח: מה שיש כאן (בנק, צ'קים, חשבוניות, מיסים, שכר) + מה שהגיע מהמודול (r)
+// בונה את הדוח: מה שיש כאן (בנק, צ'קים, חשבוניות, מיסים, שכר) + מה שהגיע מהמודול (r).
+// מחזיר מייל HTML קריא (גם בטלפון ובג'ימייל: טבלאות וסגנונות בתוך השורה) וגרסת טקסט קצרה.
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const money = (n) => `${n < 0 ? '−' : ''}${Math.abs(Math.round(n)).toLocaleString('he-IL')} ₪`;
+const C = { ink: '#1b1f23', mute: '#6b7280', line: '#e5e7eb', bg: '#f4f5f7', red: '#c62828', redBg: '#fdecea', amber: '#b45309', amberBg: '#fff4e0', green: '#1b7f4b', greenBg: '#e8f5ee', acc: '#f05a28' };
+
 function compose(db, cid, r, { today, base, metalUrl }) {
-  const fc = CF.forecast(db, cid, { weeks: (r.cash && r.cash.weeks && r.cash.weeks.length) || 8, today, minBalance: 0 });
-  const W = [];
-  const warn = (level, text) => W.push({ level, text });
+  const nW = (r.cash && r.cash.weeks && r.cash.weeks.length) || 8;
+  const limit = creditLimit(db, cid);
+  const fc = CF.forecast(db, cid, { weeks: nW, today, minBalance: -limit * 100 });
+  const fr = freshness(db, cid, today);
+  const banks = fr.filter(a => a.kind !== 'credit_card');
+  const bankKnown = banks.some(a => a.at);
+  const W = []; const warn = (level, text) => W.push({ level, text });
+
   // שבועות: הבנק וההתחייבויות מכאן + ההזמנות מהמודול
-  let bal = sh(fc.opening);
+  let bal = bankKnown ? sh(fc.opening) : 0;
   const weeks = fc.rows.map((w, i) => {
     const m = (r.cash && r.cash.weeks && r.cash.weeks[i]) || { in: 0, out: 0 };
     const inn = sh(w.inflow) + m.in, out = sh(w.outflow) + m.out; bal += inn + out;
-    return { from: w.from, in: inn, out, balance: bal };
+    const big = [...w.events.map(e => ({ label: e.label.replace(/\s*\(.*?\)\s*/g, ' ').trim(), amount: sh(e.amount) })), { label: 'חומר וקניות להזמנות', amount: m.out }].filter(e => e.amount < 0).sort((a, b) => a.amount - b.amount)[0];
+    return { from: w.from, in: inn, out, balance: bal, big };
   });
   const low = weeks.reduce((a, w) => (!a || w.balance < a.balance ? w : a), null);
-  if (low && low.balance < 0) warn('high', `לפי התזרים היתרה בבנק תרד למינוס ${nis(-low.balance)} בשבוע של ${heDate(low.from)}. צריך להקדים גבייה, לדחות תשלום או לסדר מסגרת.`);
-  for (const a of fc.alerts.slice(0, 3)) warn('high', `${heDate(a.date)}: ${a.label} (${nis(-sh(a.amount))}) — היתרה אחרי התשלום: ${nis(sh(a.balanceAfter))}.`);
-  // בנק ואשראי
-  const fr = freshness(db, cid, today);
-  const stale = fr.filter(a => a.age == null || a.age >= 2);
-  if (!fr.length) warn('mid', 'לא מחובר חשבון בנק בתוכנת החשבונות, לכן התזרים לא יודע כמה כסף יש היום.');
-  else if (stale.length) warn('mid', `לא עודכנו מהבנק: ${stale.map(a => `${a.name}${a.at ? ' (מאז ' + heDate(a.at) + ')' : ' (אף פעם)'}`).join(', ')}. התזרים מבוסס על נתונים ישנים.`);
-  // צ'קים
+
+  // ממה לחשוש — קצר, בלי כפילויות
+  if (!banks.length) warn('high', 'הבנק לא מחובר בתוכנת החשבונות, אז אין יתרה אמיתית. החיבור לוקח דקה (הוראות בתחתית).');
+  else if (!bankKnown) warn('high', `הבנק (${banks.map(a => a.name).join(', ')}) עוד לא נמשך אף פעם, אז היתרה לא ידועה. התזרים למטה מראה רק מה נכנס ויוצא.`);
+  else {
+    const stale = fr.filter(a => a.age == null || a.age >= 2);
+    if (stale.length) warn('mid', `לא עודכנו מהבנק: ${stale.map(a => `${a.name} (${a.at ? 'מאז ' + heDate(a.at) : 'אף פעם'})`).join(', ')}.`);
+    const causes = () => { const c = weeks.filter(w => w.from <= low.from && w.big).map(w => w.big).sort((a, b) => a.amount - b.amount).slice(0, 2).map(x => `${x.label} ${money(-x.amount)}`); return c.length ? '. בעיקר בגלל: ' + c.join(', ') : ''; };
+    if (limit > 0) {
+      const first = fc.alerts[0];
+      if (first) warn('high', `ב-${heDate(first.date)} החשבון יעבור את מסגרת האשראי (${money(limit)}): אחרי ${first.label.replace(/\s*\(.*?\)\s*/g, ' ').trim()} היתרה תהיה ${money(sh(first.balanceAfter))}. צריך להקדים גבייה או לדחות תשלום, אחרת תשלומים עלולים לחזור.`);
+      else if (low && low.balance < -limit) warn('high', `בשבוע של ${heDate(low.from)} היתרה צפויה לעבור את מסגרת האשראי: ${money(low.balance)} מול מסגרת ${money(limit)}${causes()}.`);
+      else if (low && low.balance < -limit * 0.9) warn('mid', `נשאר מעט מקום במסגרת: בשבוע של ${heDate(low.from)} יישארו ${money(limit + low.balance)} פנויים.`);
+      if (sh(fc.opening) < -limit * 0.9) warn('mid', `כבר היום החשבון כמעט בסוף המסגרת: פנוי למשיכה ${money(limit + sh(fc.opening))}.`);
+    } else if (low && low.balance < 0) warn('high', `היתרה צפויה לרדת למינוס ${money(-low.balance)} בשבוע של ${heDate(low.from)}${causes()}.`);
+  }
   const cheques = CF.listCheques(db, cid, { status: 'pending' });
   const soon = cheques.filter(c => c.due_date <= addDays(today, 14));
   const chIn = soon.filter(c => c.direction === 'in'), chOut = soon.filter(c => c.direction === 'out');
   const bounced = db.prepare(`SELECT * FROM cheques WHERE company_id = ? AND status = 'bounced' AND due_date >= ?`).all(cid, addDays(today, -30));
-  if (bounced.length) warn('high', `${bounced.length} צ'קים חזרו ב-30 הימים האחרונים: ${bounced.map(c => `${c.contact_name || '—'} ${nis(sh(c.amount))}`).join(', ')}.`);
-  // לקוחות באיחור לפי החשבוניות כאן
+  if (bounced.length) warn('high', `צ'קים שחזרו: ${bounced.map(c => `${c.contact_name || '—'} ${money(sh(c.amount))}`).join(', ')}.`);
   const overdue = db.prepare(`SELECT contact_name, SUM(total - paid_amount) s FROM documents WHERE company_id = ? AND status = 'open' AND kind = 'sale_invoice' AND COALESCE(due_date, date(date, '+30 days')) < ? GROUP BY contact_name HAVING s > 0 ORDER BY s DESC`).all(cid, today);
-  for (const o of overdue.slice(0, 5)) warn(sh(o.s) > 20000 ? 'high' : 'mid', `${o.contact_name || 'לקוח'} חייב ${nis(sh(o.s))} לפי חשבוניות שעבר מועד התשלום שלהן.`);
-  // מיסים בשבוע הקרוב
-  const tax = fc.rows.flatMap(w => w.events).filter(e => e.type === 'tax' && e.date <= addDays(today, 7));
-  for (const t of tax) warn('mid', `${t.label}: ${nis(-sh(t.amount))} עד ${heDate(t.date)}.`);
+  for (const o of overdue.slice(0, 3)) warn(sh(o.s) > 20000 ? 'high' : 'mid', `${o.contact_name || 'לקוח'} חייב ${money(sh(o.s))} באיחור.`);
+  const tax = fc.rows.flatMap(w => w.events).filter(e => (e.type === 'tax' || e.type === 'arrangement') && e.date <= addDays(today, 7));
+  for (const t of tax) warn('mid', `${t.label.replace(/\s*\(.*?\)\s*/g, ' ').trim()}: ${money(-sh(t.amount))} עד ${heDate(t.date)}.`);
   for (const w of r.warnings || []) W.push(w);
   W.sort((a, b) => (a.level === 'high' ? 0 : 1) - (b.level === 'high' ? 0 : 1));
-
-  const L = []; const p = (...x) => L.push(...x);
-  p(`דוח יומי · ${r.company || ''} · ${new Intl.DateTimeFormat('he-IL', { timeZone: 'Asia/Jerusalem', weekday: 'long', day: 'numeric', month: 'numeric', year: 'numeric' }).format(new Date())}`, '');
-  p('ממה לחשוש');
-  if (W.length) W.slice(0, 12).forEach(w => p(`${w.level === 'high' ? '🔴' : '🟠'} ${w.text}`)); else p('✅ אין כרגע סימני אזהרה בתזרים.');
-  p('', 'התזרים שלך');
-  if (fr.filter(a => a.kind !== 'credit_card').length) p(`יתרה בבנק היום: ${nis(sh(fc.opening))}${fc.banks.length > 1 ? ' (' + fc.banks.map(b => `${b.name} ${nis(sh(b.balance))}`).join(', ') + ')' : ''}`);
-  for (const a of fr) p(`${a.kind === 'credit_card' ? '💳' : '🏦'} ${a.name}: עודכן ${a.at ? (a.age === 0 ? 'היום' : a.age === 1 ? 'אתמול' : 'לפני ' + a.age + ' ימים') : 'אף פעם'}`);
-  p('שבוע מ- | נכנס | יוצא | יתרה צפויה');
-  weeks.forEach(w => p(`${heDate(w.from)} | ${nis(w.in)} | ${nis(Math.abs(w.out))} | ${nis(w.balance)}`));
-  if (low) p(`הנקודה הנמוכה: ${nis(low.balance)} בשבוע של ${heDate(low.from)}.`);
-  if (r.cash && r.cash.totals) p(`מתוך זה מהזמנות שאושרו (לפי תנאי התשלום שקובי הזין ללקוח): ${nis(r.cash.totals.in)} צפוי להיכנס, ${nis(r.cash.totals.overdue)} כבר באיחור.`);
-  p('', `צ'קים ב-14 הימים הקרובים`);
-  p(`נכנסים (כולל במשמרת): ${chIn.length} · ${nis(chIn.reduce((s, c) => s + sh(c.amount), 0))}`);
-  chIn.slice(0, 8).forEach(c => p(`  ${heDate(c.due_date)} ${c.contact_name || '—'} ${nis(sh(c.amount))}`));
-  p(`יוצאים: ${chOut.length} · ${nis(chOut.reduce((s, c) => s + sh(c.amount), 0))}`);
-  chOut.slice(0, 8).forEach(c => p(`  ${heDate(c.due_date)} ${c.contact_name || '—'} ${nis(sh(c.amount))}`));
-
-  p('', 'בקשות להצעת מחיר והצעות (24 שעות)');
-  const lr = (r.leads && r.leads.received) || [];
-  p(`בקשות שהגיעו: ${lr.length}`);
-  lr.forEach(x => p(`  ${hhmm(x.at)} ${SRC[x.source] || ''} · ${x.customer || 'ללא שם'}${x.quote ? ' → הצעה ' + x.quote : ' → עוד אין הצעה'}`));
-  p(`הצעות שנשלחו ללקוחות: ${(r.sent || []).length}`);
-  (r.sent || []).forEach(x => p(`  ${hhmm(x.sentAt)} ${x.num} · ${x.customer} · ${nis(x.net)} לפני מע"מ${x.reqAt ? ` · הבקשה הגיעה ${dayTime(x.reqAt)}, זמן תגובה ${hrs(x.hours)}` : ''}`));
-  p(`זמן תגובה ממוצע ב-30 יום: ${hrs(r.avgResponseH)}${r.responses30 ? ` (${r.responses30} הצעות)` : ''}`);
-  const wait = (r.leads && r.leads.waiting) || [];
-  if (wait.length) { p(`מחכות להצעה: ${wait.length}`); wait.slice(0, 8).forEach(w => p(`  ${w.customer || 'ללא שם'} · הגיעה ${dayTime(w.at)} · מחכה ${hrs(w.hours)}`)); }
-  p(`אושרו על ידי לקוחות: ${(r.won || []).length}${(r.won || []).length ? ' · ' + r.won.map(x => `${x.num} ${x.customer} ${nis(x.net)}`).join(' · ') : ''}`);
-  if ((r.lost || []).length) p(`נדחו: ${r.lost.map(x => `${x.num} ${x.customer}${x.reason ? ' (' + x.reason + ')' : ''}`).join(' · ')}`);
-  if (r.pipeline) p(`הצעות פתוחות שמחכות לתשובה: ${r.pipeline.n} · ${nis(r.pipeline.net)} לפני מע"מ`);
-  if ((r.missingTerms || []).length) p(`לקוחות בלי חוזה או תנאי תשלום: ${r.missingTerms.join(', ')}`);
-
-  p('', 'מה נעשה ב-24 השעות האחרונות');
-  const act = r.activity || [];
-  if (act.length) act.slice(-40).forEach(a => p(`  ${hhmm(a.at)}${a.who ? ' ' + a.who : ''} · ${a.text}`)); else p('  לא נרשמו פעולות בתוכנת המתכות.');
-  p('', `לפרטים: ${metalUrl || ''}/#cash · תזרים מלא: ${base || ''}`, '', 'נשלח אוטומטית כל בוקר. מי שעובד בתוכנה ומאשר בה הוא מנהל המפעל; הדוח הזה רק מדווח.');
   const high = W.filter(w => w.level === 'high').length;
-  return { subject: `דוח יומי ${r.company || ''}: ${high ? high + ' דברים דחופים' : 'בלי דחוף'} · יתרה צפויה ${low ? nis(low.balance) : '—'}`, text: L.join('\n'), warnings: W, weeks, fr };
+
+  const lr = (r.leads && r.leads.received) || [], sent = r.sent || [], won = r.won || [], lost = r.lost || [], wait = (r.leads && r.leads.waiting) || [], act = r.activity || [];
+  const dateHe = new Intl.DateTimeFormat('he-IL', { timeZone: 'Asia/Jerusalem', weekday: 'long', day: 'numeric', month: 'numeric' }).format(new Date(today + 'T12:00:00Z'));
+
+  // ---------- HTML ----------
+  const F = `font-family:Arial,'Segoe UI',Helvetica,sans-serif;`;
+  const h2 = (t) => `<tr><td style="padding:22px 20px 8px;${F}font-size:16px;font-weight:700;color:${C.ink}">${t}</td></tr>`;
+  const card = (inner) => `<tr><td style="padding:0 16px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#fff;border:1px solid ${C.line};border-radius:10px">${inner}</table></td></tr>`;
+  const tile = (label, value, color, note) => `<td width="33%" valign="top" style="padding:12px 8px;text-align:center;${F}"><div style="font-size:12px;color:${C.mute}">${label}</div><div style="font-size:20px;font-weight:700;color:${color};margin-top:4px;white-space:nowrap">${value}</div>${note ? `<div style="font-size:11px;color:${C.mute};margin-top:2px">${note}</div>` : ''}</td>`;
+  const row = (cells, head) => `<tr>${cells.map((c, i) => `<td style="padding:7px 10px;${F}font-size:13px;${head ? `color:${C.mute};font-weight:700;border-bottom:1px solid ${C.line}` : `border-bottom:1px solid ${C.bg}`};text-align:${i ? 'left' : 'right'};white-space:nowrap">${c}</td>`).join('')}</tr>`;
+  const li = (t, sub) => `<tr><td style="padding:8px 14px;${F}font-size:14px;color:${C.ink};border-bottom:1px solid ${C.bg}">${t}${sub ? `<div style="font-size:12px;color:${C.mute};margin-top:2px">${sub}</div>` : ''}</td></tr>`;
+  const btn = (href, t) => `<a href="${esc(href)}" style="display:inline-block;background:${C.acc};color:#fff;text-decoration:none;${F}font-size:14px;font-weight:700;padding:10px 16px;border-radius:8px;margin:4px">${t}</a>`;
+  const neg = (n) => `<span style="color:${(limit ? n < -limit : n < 0) ? C.red : (n < 0 ? C.amber : C.ink)};${limit && n < -limit ? 'font-weight:700' : ''}">${money(n)}</span>`;
+
+  let H = `<!DOCTYPE html><html dir="rtl" lang="he"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background:${C.bg}" dir="rtl"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${C.bg}" dir="rtl"><tr><td align="center" style="padding:16px 8px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px" dir="rtl">
+<tr><td style="padding:4px 20px 14px;${F}"><div style="font-size:13px;color:${C.mute}">דוח בוקר · ${esc(dateHe)}</div><div style="font-size:22px;font-weight:700;color:${C.ink}">${esc(r.company || '')}</div></td></tr>`;
+  // מספרים ראשיים
+  H += card(`<tr>${tile('בבנק היום', bankKnown ? money(sh(fc.opening)) : 'לא ידוע', bankKnown ? (fc.opening < 0 ? C.red : C.ink) : C.mute, bankKnown ? (limit ? `פנוי במסגרת ${money(limit + sh(fc.opening))}` : '') : 'הבנק לא נמשך')}
+${tile(bankKnown ? `הכי נמוך ב-${nW} שבועות` : `נטו ב-${nW} שבועות`, bankKnown ? money(low ? low.balance : 0) : money(bal), (bankKnown ? (low && low.balance) : bal) < -limit ? C.red : ((bankKnown ? (low && low.balance) : bal) < 0 ? C.amber : C.green), bankKnown && low ? 'בשבוע של ' + heDate(low.from) + (limit ? ` · מסגרת ${money(limit)}` : '') : 'נכנס פחות יוצא')}
+${tile('צפוי מהזמנות', money((r.cash && r.cash.totals && r.cash.totals.in) || 0), C.ink, (r.cash && r.cash.totals && r.cash.totals.overdue) ? `${money(r.cash.totals.overdue)} באיחור` : 'כולל מע"מ')}</tr>`);
+  // ממה לחשוש
+  H += h2('ממה לחשוש');
+  H += card(W.length ? W.slice(0, 6).map(w => `<tr><td style="padding:10px 14px;${F}font-size:14px;line-height:1.5;color:${C.ink};background:${w.level === 'high' ? C.redBg : C.amberBg};border-bottom:2px solid #fff"><b style="color:${w.level === 'high' ? C.red : C.amber}">${w.level === 'high' ? 'דחוף' : 'לשים לב'} · </b>${esc(w.text)}</td></tr>`).join('')
+    : `<tr><td style="padding:12px 14px;${F}font-size:14px;color:${C.green};background:${C.greenBg}">אין כרגע סימני אזהרה.</td></tr>`);
+  // מכירות
+  H += h2('מכירות ב-24 שעות');
+  H += card(`<tr>${tile('בקשות שהגיעו', String(lr.length), C.ink)}${tile('הצעות שנשלחו', String(sent.length), C.ink, r.avgResponseH != null ? 'תגובה ממוצעת ' + hrs(r.avgResponseH) : '')}${tile('אושרו', String(won.length), won.length ? C.green : C.ink, won.length ? money(won.reduce((s, x) => s + x.net, 0)) : '')}</tr>`);
+  const salesLines = [
+    ...sent.map(x => li(`נשלחה הצעה ${esc(x.num)} ל${esc(x.customer)} · ${money(x.net)}`, x.reqAt ? `הבקשה הגיעה ${dayTime(x.reqAt)}, ענינו תוך ${hrs(x.hours)}` : '')),
+    ...won.map(x => li(`<span style="color:${C.green}">אושרה</span> ${esc(x.num)} · ${esc(x.customer)} · ${money(x.net)}`)),
+    ...lost.map(x => li(`נדחתה ${esc(x.num)} · ${esc(x.customer)}${x.reason ? ' (' + esc(x.reason) + ')' : ''}`)),
+    ...wait.slice(0, 5).map(w => li(`<span style="color:${w.hours > ((r.leads && r.leads.respTarget) || 24) ? C.red : C.amber}">מחכה להצעה</span> · ${esc(w.customer || 'ללא שם')}`, `הגיעה ${dayTime(w.at)}, מחכה ${hrs(w.hours)}`)),
+  ];
+  if (salesLines.length) H += `<tr><td style="height:8px"></td></tr>` + card(salesLines.join(''));
+  if (r.pipeline && r.pipeline.n) H += `<tr><td style="padding:6px 20px;${F}font-size:12px;color:${C.mute}">${r.pipeline.n} הצעות פתוחות מחכות לתשובה (${money(r.pipeline.net)} לפני מע"מ)</td></tr>`;
+  // תזרים
+  H += h2(`תזרים ל-${nW} שבועות`);
+  H += card(row(['שבוע', 'נכנס', 'יוצא', bankKnown ? 'יתרה' : 'מצטבר'], true) + weeks.map(w => row([heDate(w.from), w.in ? money(w.in) : '—', w.out ? money(-w.out) : '—', neg(w.balance)])).join(''));
+  // צ'קים
+  if (chIn.length || chOut.length) {
+    H += h2(`צ'קים ב-14 יום`);
+    H += card([...chIn.map(c => li(`נכנס · ${esc(c.contact_name || '—')} · ${money(sh(c.amount))}`, 'פירעון ' + heDate(c.due_date))), ...chOut.map(c => li(`יוצא · ${esc(c.contact_name || '—')} · ${money(sh(c.amount))}`, 'פירעון ' + heDate(c.due_date)))].join(''));
+  }
+  // מה נעשה
+  H += h2('מה נעשה בתוכנה');
+  H += card(act.length ? act.slice(-12).map(a => li(esc(a.text), `${hhmm(a.at)}${a.who ? ' · ' + esc(a.who) : ''}`)).join('') + (act.length > 12 ? li(`ועוד ${act.length - 12} פעולות`) : '')
+    : li(`<span style="color:${C.mute}">לא נרשמו פעולות ב-24 השעות האחרונות.</span>`));
+  // בנק — רק כשצריך
+  if (!bankKnown || fr.some(a => a.age == null || a.age >= 2)) {
+    H += h2('איך מחברים את הבנק');
+    H += card(li(`בתוכנת החשבונות ← "בנק ואשראי" ← ליד החשבון לוחצים <b>"🔄 משוך מהבנק"</b> ← בוחרים את הבנק ומקלידים קוד משתמש וסיסמה.`, 'הפרטים לא נשמרים: משמשים רק למשיכה עצמה. כך גם לכרטיסי אשראי.'));
+  }
+  H += `<tr><td align="center" style="padding:20px 10px 6px">${btn((metalUrl || '') + '/#cash', 'פתח תזרים והזמנות')}${btn(base || '#', 'פתח את תוכנת החשבונות')}</td></tr>
+<tr><td style="padding:8px 20px 20px;${F}font-size:11px;color:${C.mute};text-align:center">נשלח אוטומטית כל בוקר ב-7:00. מי שעובד בתוכנה ומאשר בה הוא מנהל המפעל; הדוח רק מדווח.</td></tr>
+</table></td></tr></table></body></html>`;
+
+  // ---------- טקסט (גיבוי לתוכנות מייל בלי HTML) ----------
+  const T = [`${r.company || ''} · דוח בוקר · ${dateHe}`, '', `בבנק היום: ${bankKnown ? money(sh(fc.opening)) : 'לא ידוע (הבנק לא נמשך)'}`,
+    bankKnown && low ? `הכי נמוך ב-${nW} שבועות: ${money(low.balance)} (שבוע של ${heDate(low.from)})` : `נטו ב-${nW} שבועות: ${money(bal)}`, '',
+    'ממה לחשוש:', ...(W.length ? W.slice(0, 6).map(w => `${w.level === 'high' ? '• דחוף: ' : '• '}${w.text}`) : ['• אין']), '',
+    `מכירות ב-24 שעות: ${lr.length} בקשות, ${sent.length} הצעות נשלחו, ${won.length} אושרו.`, '', `לפרטים: ${(metalUrl || '')}/#cash`].join('\n');
+  const subject = `${r.company || 'דוח'} · דוח בוקר ${heDate(today)}${high ? ` · ${high} דחופים` : ' · הכל תקין'}`;
+  return { subject, text: T, html: H, warnings: W, weeks, fr };
 }
 
 function bankReminder(fr, base, company) {
@@ -130,7 +179,7 @@ async function daily(db, smtpSend, { base, force = false, onlyCompany = null } =
         const rep = compose(db, c.id, r, { today: day, base, metalUrl: r.url });
         const to = String(r.to || '').split(/[,;\s]+/).filter(x => EMAIL.test(x));
         if (to.length && (force || st.day !== day)) {
-          const s = await smtpSend(to.join(', '), rep.subject, rep.text);
+          const s = await smtpSend(to.join(', '), rep.subject, rep.text, undefined, rep.html);
           if (s && s.sent) { sent++; db.prepare(`INSERT INTO metal_report(company_id, day, last_error) VALUES (?,?,NULL) ON CONFLICT(company_id) DO UPDATE SET day = excluded.day, last_error = NULL`).run(c.id, day); }
         }
         // תזכורת למנהל המפעל: אם יש חשבון שלא נמשך היום

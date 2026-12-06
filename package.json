@@ -1,6 +1,6 @@
 {
   "name": "heshbon",
-  "version": "1.49.0",
+  "version": "1.49.1",
   "description": "הנהלת חשבונות פנימית לחברות של רמי",
   "main": "server.js",
   "scripts": {

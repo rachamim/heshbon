@@ -684,11 +684,11 @@ app.post('/api/inbox/read-all', h((req) => {
   app.get('/api/savings', h(() => ({ costs: SV.companyCosts(db), bank: SV.bankFeesAndSubs(db), lateRate: Number(getSetting('late_interest_rate') || 6) })));
   app.get('/api/c/:cid/savings', h((req) => ({ noInvoice: SV.paymentsWithoutInvoice(db, cid(req)), receivables: SV.receivables(db, cid(req)) })));
   app.put('/api/savings/late-rate', h((req) => { setSetting('late_interest_rate', String(Number(req.body.rate) || 6)); return { ok: true }; }));
-  const smtpSend = async (to, subject, text, attachments) => {
+  const smtpSend = async (to, subject, text, attachments, html) => {
     const conn = db.prepare(`SELECT * FROM connections WHERE type = 'imap' ORDER BY active DESC, id LIMIT 1`).get();
     if (!conn) return { sent: false, mailto: `mailto:${encodeURIComponent(to || '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}` };
     const cfg = MAIL.cfgOf(conn);
-    await (await MAIL.smtpTransport(cfg)).sendMail({ from: cfg.user, to, subject, text, attachments });
+    await (await MAIL.smtpTransport(cfg)).sendMail({ from: cfg.user, to, subject, text, attachments, ...(html ? { html } : {}) });
     return { sent: true, from: cfg.user };
   };
   // ---------- מכירות וגבייה: קישור ללקוח, שליחה, תזכורות, חוזרת, הצעות מחיר, ספקים, רו"ח ----------
@@ -798,7 +798,9 @@ app.post('/api/inbox/read-all', h((req) => {
   // דוח יומי לבעלים ב-7:00 + תזכורת בוקר למשוך בנק ואשראי (נמענים נקבעים במודול המתכות)
   const MR = require('./src/metalreport'); MR.ensure(db);
   if (MOD.offered().includes('metal')) { const mr = () => MR.daily(db, smtpSend, { base: baseStored() }).catch(() => { }); setTimeout(mr, 60_000).unref(); setInterval(mr, 10 * 60_000).unref(); }
-  app.post('/api/metal/report/send', h(async (req) => { adminOnly(req); const n = await MR.daily(db, smtpSend, { base: baseStored(), force: true, onlyCompany: Number(req.body && req.body.company) || null }); return { sent: n }; }));
+  // מסגרת אשראי לחשבון בנק (₪): הדוח היומי מתריע על חריגה ממנה
+  app.put('/api/c/:cid/bank-accounts/:id/limit', h((req) => { const amt = Math.max(0, Number(req.body && req.body.limit) || 0); const r = db.prepare('UPDATE bank_accounts SET credit_limit = ? WHERE id = ? AND company_id = ?').run(Math.round(amt * 100), Number(req.params.id), cid(req)); if (!r.changes) throw L.httpErr(404, 'חשבון לא נמצא'); return { ok: true, limit: amt }; }));
+  app.post('/api/metal/report/send',h(async (req) => { adminOnly(req); const n = await MR.daily(db, smtpSend, { base: baseStored(), force: true, onlyCompany: Number(req.body && req.body.company) || null }); return { sent: n }; }));
 
   app.get('/api/documents/:id/reminder', h((req) => SV.reminderText(db, Number(req.params.id))));
   // נשלח רק בלחיצה של אדם, לכתובת שהוא אישר
