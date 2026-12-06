@@ -45,7 +45,7 @@ function importQuote(db, S, cid, Q) {
   const date = /^\d{4}-\d{2}-\d{2}$/.test(Q.date || '') ? Q.date : todayIL();
   const { id } = S.saveProposal(db, cid, { kind: 'quote', date, contact_name: String(Q.customer || 'לקוח').slice(0, 120), contact_tax_id: Q.tax_id || null,
     description: [`הצעת מחיר ${Q.num || ''} ממודול המתכות`, Q.notes ? String(Q.notes).slice(0, 500) : ''].filter(Boolean).join('\n'), lines });
-  db.prepare(`UPDATE proposals SET status = 'approved', approved_at = datetime('now'), approved_name = 'אושר במודול המתכות', ext_ref = ? WHERE id = ?`).run(ref, id);
+  db.prepare(`UPDATE proposals SET status = 'approved', approved_at = datetime('now'), approved_name = ?, ext_ref = ? WHERE id = ?`).run(`אושר במודול המתכות${Q.by ? ' על ידי ' + String(Q.by).slice(0, 60) : ''}`, ref, id);
   if (Q.email) db.prepare('UPDATE contacts SET email = COALESCE(email, ?) WHERE company_id = ? AND name = ?').run(String(Q.email), cid, String(Q.customer || ''));
   return db.prepare('SELECT id, number FROM proposals WHERE id = ?').get(id);
 }
@@ -102,4 +102,4 @@ function supplierInvoice(db, FILES, inboxId) {
 }
 
 const status = (db) => db.prepare('SELECT * FROM metal_sync').all();
-module.exports = { ensure, sync, importQuote, supplierInvoice, status, followText, _setPost };
+module.exports = { ensure, sync, importQuote, supplierInvoice, status, followText, _setPost, signedPost, targets, todayIL, hourIL };

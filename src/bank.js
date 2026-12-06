@@ -136,6 +136,8 @@ function importStatement(db, bankAccountId, parsed, batch) {
     }
   });
   tx();
+  // מתי נמשכו לאחרונה תנועות לחשבון (גם כשאין חדשות) — לתזכורת הבוקר ולדוח היומי
+  try { db.exec('CREATE TABLE IF NOT EXISTS bank_pulls (bank_account_id INTEGER PRIMARY KEY, at TEXT)'); db.prepare(`INSERT INTO bank_pulls(bank_account_id, at) VALUES (?, datetime('now')) ON CONFLICT(bank_account_id) DO UPDATE SET at = excluded.at`).run(bankAccountId); } catch { }
   audit(db, ba.company_id, 'bank.import', { bankAccountId, added, skipped });
   // תנועות שתואמות בבירור חשבונית שאושרה — נסגרות לבד
   let matched = 0; try { matched = require('./missing').autoMatch(db, ba.company_id); } catch { }
