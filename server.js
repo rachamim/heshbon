@@ -795,6 +795,10 @@ app.post('/api/inbox/read-all', h((req) => {
   // מודול המתכות: הצעות שאושרו נפתחות כאן כהצעה מאושרת, ותזכורת מעקב יומית. רק כשהמודול מוצע בהתקנה (MODULES=metal) ופעיל לחברה
   METAL.ensure(db);
   if (MOD.offered().includes('metal')) { const ms = () => METAL.sync(db, S, smtpSend).catch(() => { }); setTimeout(ms, 30_000).unref(); setInterval(ms, 10 * 60_000).unref(); }
+  // דוח יומי לבעלים ב-7:00 + תזכורת בוקר למשוך בנק ואשראי (נמענים נקבעים במודול המתכות)
+  const MR = require('./src/metalreport'); MR.ensure(db);
+  if (MOD.offered().includes('metal')) { const mr = () => MR.daily(db, smtpSend, { base: baseStored() }).catch(() => { }); setTimeout(mr, 60_000).unref(); setInterval(mr, 10 * 60_000).unref(); }
+  app.post('/api/metal/report/send', h(async (req) => { adminOnly(req); const n = await MR.daily(db, smtpSend, { base: baseStored(), force: true, onlyCompany: Number(req.body && req.body.company) || null }); return { sent: n }; }));
 
   app.get('/api/documents/:id/reminder', h((req) => SV.reminderText(db, Number(req.params.id))));
   // נשלח רק בלחיצה של אדם, לכתובת שהוא אישר
